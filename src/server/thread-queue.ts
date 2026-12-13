@@ -72,7 +72,12 @@ export class ThreadQueue {
     );
     connection.registerRequest(
       "thread/queue/add",
-      async ({ threadId, clientUserMessageId, input }) => {
+      async ({
+        threadId,
+        clientUserMessageId,
+        input,
+        responsesapiClientMetadata,
+      }) => {
         await observe(threadId);
         if (!clientUserMessageId.trim()) {
           throw new Error("Missing client message ID");
@@ -89,6 +94,7 @@ export class ThreadQueue {
           clientUserMessageId,
           id: randomUUID(),
           input,
+          responsesapiClientMetadata: responsesapiClientMetadata ?? null,
         };
         queue.push(queuedSubmission);
         this.#queues.set(threadId, queue);

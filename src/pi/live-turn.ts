@@ -50,6 +50,7 @@ export const emptyTurn = (rootTurnId?: string | null): Turn => {
   const startedAt = Date.now();
   const id = randomUUID();
   return {
+    clientTurnId: null,
     completedAt: null,
     durationMs: null,
     error: null,
@@ -97,6 +98,7 @@ const handleMessageUpdate = (
       delivery: null,
       id: randomUUID(),
       memoryCitation: null,
+      moderation: null,
       phase: null,
       questions: null,
       text: "",
@@ -207,6 +209,7 @@ const finishMessage = (active: ActiveTurn, message?: AssistantMessage) => {
           delivery: null,
           id: randomUUID(),
           memoryCitation: null,
+          moderation: null,
           phase: null,
           questions: null,
           text: block.text,

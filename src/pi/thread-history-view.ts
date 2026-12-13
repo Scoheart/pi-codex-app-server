@@ -4,6 +4,7 @@ import type { ThreadTurnsListParams } from "../../vendor/openai-codex-app-server
 import type { Turn } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Turn.js";
 import type { TurnItemsView } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/TurnItemsView.js";
 import { paginateHistory } from "./history-pagination.js";
+import { metadataPage } from "./thread-facts.js";
 
 const withItemsView = (turn: Turn, view: TurnItemsView): Turn => {
   if (view === "full") {
@@ -34,9 +35,17 @@ export const pageThreadTurns = (
   });
   return {
     ...page,
-    data: page.data.map((turn) =>
-      withItemsView(turn, params.itemsView ?? "summary")
-    ),
+    data: page.data.map((turn) => ({
+      ...withItemsView(turn, params.itemsView ?? "summary"),
+      metadata:
+        params.itemsView === "notLoaded"
+          ? null
+          : metadataPage([turn], {
+              limit: 8,
+              threadId: thread.id,
+              turnId: turn.id,
+            }),
+    })),
   };
 };
 

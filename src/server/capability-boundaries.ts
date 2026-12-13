@@ -31,6 +31,14 @@ export const unavailable = {
     "remoteControl/client/revoke",
     "environment/add",
   ],
+  "Pi cannot perform Codex-managed sampling, guardian reviews or plan approval":
+    [
+      "thread/sample",
+      "thread/sample/cancel",
+      "thread/guardianReview",
+      "thread/prepareApprovedPlan",
+      "thread/environment/attach",
+    ],
   "Pi does not implement the Codex realtime voice transport; send a text or image turn":
     [
       "thread/realtime/start",
@@ -65,6 +73,14 @@ export const unavailable = {
     "account/rateLimitResetCredit/consume",
     "account/sendAddCreditsNudgeEmail",
     "feedback/upload",
+  ],
+  "Use the Pi host for provider and account administration": [
+    "account/gcp/setup",
+    "accountSession/switch",
+    "account/voiceSettings/write",
+    "modelProvider/config/write",
+    "modelProvider/default/set",
+    "feedback/save",
   ],
   "Verification and guardian decisions require Codex's trusted host": [
     "userVerification/enroll",

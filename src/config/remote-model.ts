@@ -25,6 +25,7 @@ const effort = z.enum([
 const modelKey = z.string().min(1).max(1024).nullable();
 const preferenceEffort = effort.nullable();
 const choice = z.strictObject({ effort: preferenceEffort, model: modelKey });
+const remoteModels = z.record(z.string().min(1), z.string().trim().min(1));
 export type RemoteModel = z.infer<typeof choice>;
 
 const version = (value: RemoteModel): string =>
@@ -34,9 +35,18 @@ const version = (value: RemoteModel): string =>
 // Only store the remote picker's two preferences, never a client-supplied path.
 export class RemoteModelPreferences {
   readonly file: string;
+  readonly models?: ReadonlyMap<string, string>;
   #value: RemoteModel;
 
   constructor(home: string) {
+    // Only the host configures the catalog. Picker writes update the selection separately.
+    const catalog = path.resolve(home, "remote-models.json");
+    if (existsSync(catalog)) {
+      const entries = remoteModels.parse(
+        JSON.parse(readFileSync(catalog, "utf-8"))
+      );
+      this.models = new Map(Object.entries(entries));
+    }
     this.file = path.resolve(home, "remote-model.json");
     this.#value = existsSync(this.file)
       ? choice.parse(JSON.parse(readFileSync(this.file, "utf-8")))

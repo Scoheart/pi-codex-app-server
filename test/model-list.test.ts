@@ -221,6 +221,146 @@ describe("model/list", () => {
     );
   });
 
+  it("limits the mobile picker to the host catalog and changes only labels and selection", async () => {
+    const config = await createTestConfig();
+    const provider = modelConfiguration.providers[CONFIGURED_PROVIDER];
+    await writeFile(
+      path.join(config.piAgentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          [CONFIGURED_PROVIDER]: {
+            ...provider,
+            models: [
+              ...provider.models,
+              {
+                id: "nested/example",
+                name: "Long example name",
+                reasoning: true,
+              },
+            ],
+          },
+        },
+      })
+    );
+    const id = `${CONFIGURED_PROVIDER}/nested%2Fexample`;
+    const read = async () => {
+      const server = await createAppServer(config);
+      try {
+        return await requestModels(server, "mobile-model-labels");
+      } finally {
+        server.close();
+      }
+    };
+    const original = await read();
+    expect(original.map((model) => model.id)).toContain(id);
+    await writeFile(
+      path.join(config.paths.home, "remote-models.json"),
+      JSON.stringify({ [id]: "Short", "missing/model": "Unused" })
+    );
+    await expect(read()).resolves.toStrictEqual(
+      original
+        .filter((model) => model.id === id)
+        .map((model) => ({ ...model, displayName: "Short", isDefault: true }))
+    );
+    const server = await createAppServer(config);
+    vi.stubEnv("PI_CODING_AGENT_DIR", config.piAgentDir);
+    const hidden = `${CONFIGURED_PROVIDER}/configured-model`;
+    try {
+      const responses = await settingsExchange(server, [
+        {
+          method: "config/value/write",
+          params: editPreference("model", hidden),
+        },
+        { method: "thread/start", params: { ephemeral: true, model: hidden } },
+        { method: "config/read", params: {} },
+        { method: "modelProvider/list", params: {} },
+        {
+          method: "thread/start",
+          params: {
+            ephemeral: true,
+            historyMode: "paginated",
+            model: "nested/example",
+          },
+        },
+      ]);
+      expect(responses).toMatchObject([
+        { error: { message: expect.stringContaining("Unknown Pi model") } },
+        { error: { message: expect.stringContaining("Unknown Pi model") } },
+        { result: { config: { model: id } } },
+        {
+          result: {
+            data: [{ canEdit: false, id: CONFIGURED_PROVIDER }],
+            defaultProviderId: CONFIGURED_PROVIDER,
+          },
+        },
+        { result: { model: id, thread: { historyMode: "paginated" } } },
+      ]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("returns the selected model on read and resume before the first prompt", async () => {
+    const config = await createTestConfig();
+    vi.stubEnv("PI_CODING_AGENT_DIR", config.piAgentDir);
+    const provider = modelConfiguration.providers[CONFIGURED_PROVIDER];
+    await writeFile(
+      path.join(config.piAgentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          [CONFIGURED_PROVIDER]: {
+            ...provider,
+            models: [...provider.models, { id: "other", reasoning: true }],
+          },
+        },
+      })
+    );
+    const server = await createAppServer(config);
+    try {
+      const [started] = await settingsExchange(server, [
+        {
+          method: "thread/start",
+          params: {
+            cwd: config.piAgentDir,
+            ephemeral: true,
+            model: `${CONFIGURED_PROVIDER}/configured-model`,
+          },
+        },
+      ]);
+      const {
+        result: {
+          thread: { id: threadId },
+        },
+      } = z
+        .object({
+          result: z.object({ thread: z.object({ id: z.string() }) }),
+        })
+        .parse(started);
+      const model = `${CONFIGURED_PROVIDER}/other`;
+      const selected = {
+        model,
+        modelProvider: CONFIGURED_PROVIDER,
+        reasoningEffort: "high",
+      };
+      const replies = await settingsExchange(server, [
+        {
+          method: "thread/settings/update",
+          params: { effort: "high", model, threadId },
+        },
+        { method: "thread/read", params: { threadId } },
+        { method: "thread/resume", params: { threadId } },
+      ]);
+      expect(replies).toMatchObject([
+        { result: {} },
+        { result: { thread: selected } },
+        { result: { ...selected, thread: selected } },
+      ]);
+    } finally {
+      server.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("returns only models from providers available to Pi", async () => {
     const appServer = await createAppServer(await createTestConfig());
     let modelIds: string[];

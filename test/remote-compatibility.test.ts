@@ -234,6 +234,181 @@ describe("Remote method and wire contracts", () => {
     ).resolves.toMatchObject({ data: [] });
   });
 
+  test("applies ID filters before paging", async () => {
+    const { call, send } = await fixture();
+    await expect(
+      call("thread/list", { includedThreadIds: [] })
+    ).resolves.toMatchObject({ data: [] });
+    await expect(
+      call("thread/list", {
+        excludedThreadIds: [threadId],
+        includedThreadIds: [threadId],
+      })
+    ).resolves.toMatchObject({ data: [] });
+    await expect(
+      call("thread/list", { includedThreadIds: [threadId] })
+    ).resolves.toMatchObject({ data: [{ id: threadId }] });
+    await expect(
+      send("thread/list", {
+        excludedThreadIds: Array.from({ length: 101 }, (_, i) => String(i)),
+      })
+    ).resolves.toHaveProperty("error");
+  });
+
+  test("streams verified matching rows and tolerates late cancellation", async () => {
+    const { call, events } = await fixture();
+    await expect(
+      call("thread/search/stream", { searchTerm: "tail" })
+    ).resolves.toMatchObject({ data: [{ thread: { id: threadId } }] });
+    expect(events).toContainEqual(
+      expect.objectContaining({ method: "thread/search/partial" })
+    );
+    await expect(
+      call("thread/search/stream/cancel", { requestId: 1000 })
+    ).resolves.toStrictEqual({});
+  });
+
+  test("updates durable read state with conflict detection", async () => {
+    const { call, send } = await fixture();
+    const state = z.object({ readState: z.object({ revision: z.string() }) });
+    const rev = state.parse(await call("thread/read", { threadId })).readState
+      .revision;
+    const params = {
+      expectedRevision: rev,
+      operation: { type: "unread" },
+      threadId,
+    };
+    await expect(
+      call("thread/readState/update", params)
+    ).resolves.toMatchObject({
+      readState: { firstUnread: { type: "threadStart" } },
+    });
+    await expect(
+      send("thread/readState/update", params)
+    ).resolves.toHaveProperty("error");
+    await expect(call("thread/list", {})).resolves.toMatchObject({
+      readStates: { [threadId]: { firstUnread: { type: "threadStart" } } },
+    });
+  });
+
+  test("reads a bounded selection of items in storage order", async () => {
+    const { call, send } = await fixture();
+    await expect(
+      call("thread/items/read", {
+        itemIds: ["b:0", "a"],
+        threadId,
+        turnId: "a",
+      })
+    ).resolves.toMatchObject({
+      data: [{ item: { id: "a" } }, { item: { id: "b:0" } }],
+    });
+    await expect(
+      send("thread/items/read", { itemIds: [], threadId, turnId: "a" })
+    ).resolves.toHaveProperty("error");
+    await expect(
+      call("thread/metadata/list", { threadId, turnId: "a" })
+    ).resolves.toMatchObject({ data: [], nextCursor: null });
+  });
+
+  test("keeps steers in summary metadata and loads deferred command output on demand", async () => {
+    const { call, file, home } = await fixture();
+    const rows = [
+      {
+        id: "f",
+        message: { content: "follow-up", role: "user", timestamp: 5 },
+        parentId: "e",
+        timestamp,
+        type: "message",
+      },
+      {
+        customType: TURN_RECEIPT_TYPE,
+        data: {
+          rootTurnId: null,
+          turnId: "remote",
+          users: [{ clientId: "steer", entryId: "f", itemId: "input-f" }],
+        },
+        id: "g",
+        parentId: "f",
+        timestamp,
+        type: "custom",
+      },
+      {
+        id: "h",
+        message: {
+          content: [
+            {
+              arguments: { command: "echo demo" },
+              id: "cmd",
+              name: "bash",
+              type: "toolCall",
+            },
+          ],
+          role: "assistant",
+          stopReason: "toolUse",
+          timestamp: 6,
+        },
+        parentId: "g",
+        timestamp,
+        type: "message",
+      },
+      {
+        id: "i",
+        message: {
+          content: [{ text: "demo", type: "text" }],
+          isError: false,
+          role: "toolResult",
+          timestamp: 7,
+          toolCallId: "cmd",
+          toolName: "bash",
+        },
+        parentId: "h",
+        timestamp,
+        type: "message",
+      },
+    ];
+    await writeFile(
+      file,
+      `${history(home) + rows.map((row) => JSON.stringify(row)).join("\n")}\n`
+    );
+    const scope = { threadId, turnId: "remote" };
+    const metadata = {
+      data: [
+        {
+          record: {
+            clientId: "steer",
+            input: { text: "follow-up" },
+            type: "steer",
+          },
+          sourceItemId: "input-f",
+        },
+      ],
+    };
+    await expect(
+      call("thread/turns/list", { limit: 1, threadId })
+    ).resolves.toMatchObject({ data: [{ metadata }] });
+    await expect(call("thread/metadata/list", scope)).resolves.toMatchObject(
+      metadata
+    );
+    await expect(
+      call("thread/items/list", {
+        ...scope,
+        deferOutput: { commandExecution: true },
+      })
+    ).resolves.toMatchObject({
+      data: expect.arrayContaining([
+        expect.objectContaining({
+          item: expect.objectContaining({ aggregatedOutput: null, id: "cmd" }),
+          outputDeferred: true,
+        }),
+      ]),
+    });
+    await expect(
+      call("thread/items/read", { ...scope, itemIds: ["cmd"] })
+    ).resolves.toMatchObject({
+      data: [{ item: { aggregatedOutput: "demo" } }],
+    });
+  });
+
   test("navigates a search result using a scoped UTF-16 cursor", async () => {
     const { call, send } = await fixture();
     const searchTerm = "真实.a+";

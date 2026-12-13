@@ -116,6 +116,7 @@ const makeTestServer = (
           backwardsCursor: null,
           data: [],
           nextCursor: null,
+          readStates: null,
         }));
       },
     },

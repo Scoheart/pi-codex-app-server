@@ -61,6 +61,7 @@ const createTurn = (entry: SessionEntry): MutableTurnState => {
   return {
     toolCalls: new Map(),
     turn: {
+      clientTurnId: null,
       completedAt: null,
       durationMs: null,
       error: null,
@@ -87,6 +88,7 @@ const appendAssistantMessage = (
         delivery: null,
         id,
         memoryCitation: null,
+        moderation: null,
         phase: messagePhase(message),
         questions: null,
         text: content.text,
@@ -111,6 +113,8 @@ const appendAssistantMessage = (
     }
   }
 
+  // Match live recovery. A retry can succeed or be interrupted after an error.
+  state.turn.error = null;
   if (message.stopReason === "aborted") {
     state.turn.status = "interrupted";
   } else if (message.stopReason === "error") {
@@ -121,8 +125,9 @@ const appendAssistantMessage = (
       misalignment: null,
     };
     state.turn.status = "failed";
-  } else if (message.stopReason !== "toolUse") {
-    state.turn.status = "completed";
+  } else {
+    state.turn.status =
+      message.stopReason === "toolUse" ? "inProgress" : "completed";
   }
 };
 
@@ -208,6 +213,7 @@ const appendMessage = (
         delivery: null,
         id: entry.id,
         memoryCitation: null,
+        moderation: null,
         phase: null,
         questions: null,
         text: customMessageText(message),
@@ -221,6 +227,7 @@ const appendMessage = (
         delivery: null,
         id: entry.id,
         memoryCitation: null,
+        moderation: null,
         phase: null,
         questions: null,
         text: message.summary,
@@ -305,13 +312,17 @@ export const projectPiConversation = (
     if (entry.type === "message") {
       appendMessage(state, entry, cwd, receipt);
     } else if (entry.type === "compaction") {
+      // A compaction does not override the assistant's final outcome.
+      if (!state.turn.items.length) {
+        state.turn.status = "completed";
+      }
       state.turn.items.push({ id: entry.id, type: "contextCompaction" });
-      state.turn.status = "completed";
     } else if (entry.type === "branch_summary") {
       state.turn.items.push({
         delivery: null,
         id: entry.id,
         memoryCitation: null,
+        moderation: null,
         phase: null,
         questions: null,
         text: entry.summary,

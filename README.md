@@ -46,7 +46,7 @@ The comparison below uses upstream commit [`81f9d1b`](https://github.com/Lqm1/pi
 | Reconnection and turn state | Recover active-turn items and requested history pages, fan out lifecycle events to clients, preserve relay sequence counters, and clean up subscriptions on disconnect. Reading or resuming history does not rewrite the Pi session file. |
 | Desktop discovery | Publish sessions as projects or unassigned chats, apply per-client catalog visibility, and synchronize new unassigned chats through a separate native desktop adapter. Existing pinned and custom-section placements are preserved. |
 | Host operations | Implement host process lifecycle, session forks, and filesystem watch subscriptions. Distinguish implemented operations, neutral compatibility responses, and explicitly unsupported requests. |
-| Protocol compatibility | Generate server identity and dispatch contracts from the pinned Codex 0.162.1 snapshot. Protocol updates validate staged output and retain recovery backups. |
+| Protocol compatibility | Generate server identity and dispatch contracts from the pinned Codex 0.177.4 snapshot. Protocol updates validate staged output and retain recovery backups. |
 | Skills | Remove the bundled repository skill collection and its implicit instructions. `skills/list` still discovers user-installed Pi skills; the bridge does not install a collection. |
 | Distribution and maintenance | Publish under `@pi-switch/pi-codex-app-server`, retain upstream notices, pin a compatible Pi SDK family, and add user/developer guides, CI, clean-package checks, and a portable sidebar acceptance command. |
 
@@ -72,8 +72,8 @@ Pi's execution permissions apply. Codex sandbox and approval settings do not cre
 | Component            | Verified baseline                            |
 | -------------------- | -------------------------------------------- |
 | Node.js              | 22.19 or newer required; CI checks 24 and 26 |
-| Pi packages          | 1.2.0; declared peer range 1.2.x             |
-| Codex protocol / CLI | 0.162.1, recorded in the vendored manifest   |
+| Pi packages          | 1.10.0; declared peer range 1.10.x           |
+| Codex protocol / CLI | 0.177.4, recorded in the vendored manifest   |
 | Codex desktop        | Windows 26.1007.2314.0                       |
 | Development Bun      | 1.4.3                                        |
 

@@ -120,6 +120,9 @@ const validateNeutralSettings = (
   if (params.disabledPluginIds?.length) {
     unsupported("disabledPluginIds");
   }
+  if (params.environments?.length) {
+    unsupported("environments");
+  }
   assertNeutral("collaborationMode", params.collaborationMode);
   // As on turn/start, Pi controls summary formatting. The wire schema validates the hint.
   // multiAgentMode and personality are inert in the vendored protocol.

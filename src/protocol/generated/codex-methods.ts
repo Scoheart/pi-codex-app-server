@@ -1,6 +1,10 @@
 // GENERATED CODE! DO NOT MODIFY BY HAND!
 // Source: openai/codex app-server-protocol at the commit recorded in UPSTREAM.md.
 
+import type { AccountSessionsResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AccountSessionsResponse.js";
+import type { AccountSessionsSwitchResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AccountSessionsSwitchResponse.js";
+import type { AccountVoiceSettingsReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AccountVoiceSettingsReadResponse.js";
+import type { AccountVoiceSettingsWriteResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AccountVoiceSettingsWriteResponse.js";
 import type { AppsInstalledResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AppsInstalledResponse.js";
 import type { AppsListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AppsListResponse.js";
 import type { AppsReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AppsReadResponse.js";
@@ -26,9 +30,11 @@ import type { ExternalAgentConfigDetectResponse } from "../../../vendor/openai-c
 import type { ExternalAgentConfigImportHistoriesReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ExternalAgentConfigImportHistoriesReadResponse.js";
 import type { ExternalAgentConfigImportHistoryRecordResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ExternalAgentConfigImportHistoryRecordResponse.js";
 import type { ExternalAgentConfigImportResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ExternalAgentConfigImportResponse.js";
+import type { FeedbackSaveResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FeedbackSaveResponse.js";
 import type { FeedbackUploadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FeedbackUploadResponse.js";
 import type { FsCopyResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FsCopyResponse.js";
 import type { FsCreateDirectoryResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FsCreateDirectoryResponse.js";
+import type { FsCreateUniqueDirectoryResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FsCreateUniqueDirectoryResponse.js";
 import type { FsGetMetadataResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FsGetMetadataResponse.js";
 import type { FsReadDirectoryResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FsReadDirectoryResponse.js";
 import type { FsReadFileResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FsReadFileResponse.js";
@@ -43,8 +49,10 @@ import type { FuzzyFileSearchSessionUpdateResponse } from "../../../vendor/opena
 import type { GatewayOAuthCancelResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GatewayOAuthCancelResponse.js";
 import type { GatewayOAuthLoginResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GatewayOAuthLoginResponse.js";
 import type { GatewayOAuthReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GatewayOAuthReadResponse.js";
+import type { GcpSetupResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GcpSetupResponse.js";
 import type { GetAccountRateLimitsResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GetAccountRateLimitsResponse.js";
 import type { GetAccountResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GetAccountResponse.js";
+import type { GetAccountSecuritySetupResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GetAccountSecuritySetupResponse.js";
 import type { GetAccountTokenUsageResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/GetAccountTokenUsageResponse.js";
 import type { GetAuthStatusResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/GetAuthStatusResponse.js";
 import type { GetConversationSummaryResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/GetConversationSummaryResponse.js";
@@ -69,6 +77,8 @@ import type { MemoryStatusResponse } from "../../../vendor/openai-codex-app-serv
 import type { MockExperimentalMethodResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/MockExperimentalMethodResponse.js";
 import type { ModelListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ModelListResponse.js";
 import type { ModelProviderCapabilitiesReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ModelProviderCapabilitiesReadResponse.js";
+import type { ModelProviderConfigWriteResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ModelProviderConfigWriteResponse.js";
+import type { ModelProviderListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ModelProviderListResponse.js";
 import type { PermissionProfileListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/PermissionProfileListResponse.js";
 import type { PluginInstallResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/PluginInstallResponse.js";
 import type { PluginInstalledResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/PluginInstalledResponse.js";
@@ -120,18 +130,24 @@ import type { ThreadBackgroundTerminalsTerminateResponse } from "../../../vendor
 import type { ThreadCompactStartResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadCompactStartResponse.js";
 import type { ThreadDecrementElicitationResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadDecrementElicitationResponse.js";
 import type { ThreadDeleteResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadDeleteResponse.js";
+import type { ThreadEnvironmentAttachResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadEnvironmentAttachResponse.js";
 import type { ThreadForkResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadForkResponse.js";
 import type { ThreadGoalClearResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadGoalClearResponse.js";
 import type { ThreadGoalGetResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadGoalGetResponse.js";
 import type { ThreadGoalSetResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadGoalSetResponse.js";
+import type { ThreadGuardianReviewResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadGuardianReviewResponse.js";
 import type { ThreadIncrementElicitationResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadIncrementElicitationResponse.js";
 import type { ThreadInjectItemsResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadInjectItemsResponse.js";
 import type { ThreadItemsListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadItemsListResponse.js";
+import type { ThreadItemsReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadItemsReadResponse.js";
 import type { ThreadListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadListResponse.js";
 import type { ThreadLoadedListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadLoadedListResponse.js";
 import type { ThreadMemoryModeSetResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadMemoryModeSetResponse.js";
+import type { ThreadMemoryReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadMemoryReadResponse.js";
+import type { ThreadMetadataListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadMetadataListResponse.js";
 import type { ThreadMetadataUpdateResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadMetadataUpdateResponse.js";
 import type { ThreadPredictionRequestResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadPredictionRequestResponse.js";
+import type { ThreadPrepareApprovedPlanResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadPrepareApprovedPlanResponse.js";
 import type { ThreadQueueAddResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadQueueAddResponse.js";
 import type { ThreadQueueDeleteResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadQueueDeleteResponse.js";
 import type { ThreadQueueListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadQueueListResponse.js";
@@ -139,14 +155,19 @@ import type { ThreadQueueReorderResponse } from "../../../vendor/openai-codex-ap
 import type { ThreadQueueStartResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadQueueStartResponse.js";
 import type { ThreadQueueUpdateResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadQueueUpdateResponse.js";
 import type { ThreadReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadReadResponse.js";
+import type { ThreadReadStateUpdateResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadReadStateUpdateResponse.js";
 import type { ThreadRealtimeAppendAudioResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRealtimeAppendAudioResponse.js";
 import type { ThreadRealtimeAppendSpeechResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRealtimeAppendSpeechResponse.js";
 import type { ThreadRealtimeAppendTextResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRealtimeAppendTextResponse.js";
+import type { ThreadRealtimeListResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRealtimeListResponse.js";
 import type { ThreadRealtimeListVoicesResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRealtimeListVoicesResponse.js";
 import type { ThreadRealtimeStartResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRealtimeStartResponse.js";
 import type { ThreadRealtimeStopResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRealtimeStopResponse.js";
 import type { ThreadResumeResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadResumeResponse.js";
 import type { ThreadRevertResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadRevertResponse.js";
+import type { ThreadSampleCancelResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSampleCancelResponse.js";
+import type { ThreadSampleResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSampleResponse.js";
+import type { ThreadSearchCancelResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSearchCancelResponse.js";
 import type { ThreadSearchOccurrencesResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSearchOccurrencesResponse.js";
 import type { ThreadSearchResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSearchResponse.js";
 import type { ThreadSectionCreateResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSectionCreateResponse.js";
@@ -173,6 +194,10 @@ import type { UserVerificationStatusResponse } from "../../../vendor/openai-code
 import type { UserVerificationVerifyResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/UserVerificationVerifyResponse.js";
 import type { WindowsSandboxReadinessResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/WindowsSandboxReadinessResponse.js";
 import type { WindowsSandboxSetupStartResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/WindowsSandboxSetupStartResponse.js";
+import AccountSessionsResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/AccountSessionsResponse.json" with { type: "json" };
+import AccountSessionsSwitchResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/AccountSessionsSwitchResponse.json" with { type: "json" };
+import AccountVoiceSettingsReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/AccountVoiceSettingsReadResponse.json" with { type: "json" };
+import AccountVoiceSettingsWriteResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/AccountVoiceSettingsWriteResponse.json" with { type: "json" };
 import AppsInstalledResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/AppsInstalledResponse.json" with { type: "json" };
 import AppsListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/AppsListResponse.json" with { type: "json" };
 import AppsReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/AppsReadResponse.json" with { type: "json" };
@@ -198,9 +223,11 @@ import ExternalAgentConfigDetectResponseSchema from "../../../vendor/openai-code
 import ExternalAgentConfigImportHistoriesReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ExternalAgentConfigImportHistoriesReadResponse.json" with { type: "json" };
 import ExternalAgentConfigImportHistoryRecordResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ExternalAgentConfigImportHistoryRecordResponse.json" with { type: "json" };
 import ExternalAgentConfigImportResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ExternalAgentConfigImportResponse.json" with { type: "json" };
+import FeedbackSaveResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FeedbackSaveResponse.json" with { type: "json" };
 import FeedbackUploadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FeedbackUploadResponse.json" with { type: "json" };
 import FsCopyResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FsCopyResponse.json" with { type: "json" };
 import FsCreateDirectoryResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FsCreateDirectoryResponse.json" with { type: "json" };
+import FsCreateUniqueDirectoryResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FsCreateUniqueDirectoryResponse.json" with { type: "json" };
 import FsGetMetadataResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FsGetMetadataResponse.json" with { type: "json" };
 import FsReadDirectoryResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FsReadDirectoryResponse.json" with { type: "json" };
 import FsReadFileResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/FsReadFileResponse.json" with { type: "json" };
@@ -215,8 +242,10 @@ import FuzzyFileSearchSessionUpdateResponseSchema from "../../../vendor/openai-c
 import GatewayOAuthCancelResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GatewayOAuthCancelResponse.json" with { type: "json" };
 import GatewayOAuthLoginResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GatewayOAuthLoginResponse.json" with { type: "json" };
 import GatewayOAuthReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GatewayOAuthReadResponse.json" with { type: "json" };
+import GcpSetupResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GcpSetupResponse.json" with { type: "json" };
 import GetAccountRateLimitsResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GetAccountRateLimitsResponse.json" with { type: "json" };
 import GetAccountResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GetAccountResponse.json" with { type: "json" };
+import GetAccountSecuritySetupResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GetAccountSecuritySetupResponse.json" with { type: "json" };
 import GetAccountTokenUsageResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GetAccountTokenUsageResponse.json" with { type: "json" };
 import GetWorkspaceMessagesResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/GetWorkspaceMessagesResponse.json" with { type: "json" };
 import HooksListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/HooksListResponse.json" with { type: "json" };
@@ -238,6 +267,8 @@ import MemoryStatusResponseSchema from "../../../vendor/openai-codex-app-server-
 import MockExperimentalMethodResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/MockExperimentalMethodResponse.json" with { type: "json" };
 import ModelListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ModelListResponse.json" with { type: "json" };
 import ModelProviderCapabilitiesReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ModelProviderCapabilitiesReadResponse.json" with { type: "json" };
+import ModelProviderConfigWriteResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ModelProviderConfigWriteResponse.json" with { type: "json" };
+import ModelProviderListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ModelProviderListResponse.json" with { type: "json" };
 import PermissionProfileListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/PermissionProfileListResponse.json" with { type: "json" };
 import PluginInstallResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/PluginInstallResponse.json" with { type: "json" };
 import PluginInstalledResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/PluginInstalledResponse.json" with { type: "json" };
@@ -289,18 +320,24 @@ import ThreadBackgroundTerminalsTerminateResponseSchema from "../../../vendor/op
 import ThreadCompactStartResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadCompactStartResponse.json" with { type: "json" };
 import ThreadDecrementElicitationResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadDecrementElicitationResponse.json" with { type: "json" };
 import ThreadDeleteResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadDeleteResponse.json" with { type: "json" };
+import ThreadEnvironmentAttachResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadEnvironmentAttachResponse.json" with { type: "json" };
 import ThreadForkResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadForkResponse.json" with { type: "json" };
 import ThreadGoalClearResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadGoalClearResponse.json" with { type: "json" };
 import ThreadGoalGetResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadGoalGetResponse.json" with { type: "json" };
 import ThreadGoalSetResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadGoalSetResponse.json" with { type: "json" };
+import ThreadGuardianReviewResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadGuardianReviewResponse.json" with { type: "json" };
 import ThreadIncrementElicitationResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadIncrementElicitationResponse.json" with { type: "json" };
 import ThreadInjectItemsResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadInjectItemsResponse.json" with { type: "json" };
 import ThreadItemsListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadItemsListResponse.json" with { type: "json" };
+import ThreadItemsReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadItemsReadResponse.json" with { type: "json" };
 import ThreadListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadListResponse.json" with { type: "json" };
 import ThreadLoadedListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadLoadedListResponse.json" with { type: "json" };
 import ThreadMemoryModeSetResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadMemoryModeSetResponse.json" with { type: "json" };
+import ThreadMemoryReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadMemoryReadResponse.json" with { type: "json" };
+import ThreadMetadataListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadMetadataListResponse.json" with { type: "json" };
 import ThreadMetadataUpdateResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadMetadataUpdateResponse.json" with { type: "json" };
 import ThreadPredictionRequestResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadPredictionRequestResponse.json" with { type: "json" };
+import ThreadPrepareApprovedPlanResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadPrepareApprovedPlanResponse.json" with { type: "json" };
 import ThreadQueueAddResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadQueueAddResponse.json" with { type: "json" };
 import ThreadQueueDeleteResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadQueueDeleteResponse.json" with { type: "json" };
 import ThreadQueueListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadQueueListResponse.json" with { type: "json" };
@@ -308,14 +345,19 @@ import ThreadQueueReorderResponseSchema from "../../../vendor/openai-codex-app-s
 import ThreadQueueStartResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadQueueStartResponse.json" with { type: "json" };
 import ThreadQueueUpdateResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadQueueUpdateResponse.json" with { type: "json" };
 import ThreadReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadReadResponse.json" with { type: "json" };
+import ThreadReadStateUpdateResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadReadStateUpdateResponse.json" with { type: "json" };
 import ThreadRealtimeAppendAudioResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRealtimeAppendAudioResponse.json" with { type: "json" };
 import ThreadRealtimeAppendSpeechResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRealtimeAppendSpeechResponse.json" with { type: "json" };
 import ThreadRealtimeAppendTextResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRealtimeAppendTextResponse.json" with { type: "json" };
+import ThreadRealtimeListResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRealtimeListResponse.json" with { type: "json" };
 import ThreadRealtimeListVoicesResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRealtimeListVoicesResponse.json" with { type: "json" };
 import ThreadRealtimeStartResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRealtimeStartResponse.json" with { type: "json" };
 import ThreadRealtimeStopResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRealtimeStopResponse.json" with { type: "json" };
 import ThreadResumeResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadResumeResponse.json" with { type: "json" };
 import ThreadRevertResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadRevertResponse.json" with { type: "json" };
+import ThreadSampleCancelResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadSampleCancelResponse.json" with { type: "json" };
+import ThreadSampleResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadSampleResponse.json" with { type: "json" };
+import ThreadSearchCancelResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadSearchCancelResponse.json" with { type: "json" };
 import ThreadSearchOccurrencesResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadSearchOccurrencesResponse.json" with { type: "json" };
 import ThreadSearchResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadSearchResponse.json" with { type: "json" };
 import ThreadSectionCreateResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/v2/ThreadSectionCreateResponse.json" with { type: "json" };
@@ -355,6 +397,8 @@ export type CodexClientResponses = {
   readonly "thread/start": ThreadStartResponse;
   readonly "thread/resume": ThreadResumeResponse;
   readonly "thread/fork": ThreadForkResponse;
+  readonly "thread/sample": ThreadSampleResponse;
+  readonly "thread/sample/cancel": ThreadSampleCancelResponse;
   readonly "thread/archive": ThreadArchiveResponse;
   readonly "thread/delete": ThreadDeleteResponse;
   readonly "thread/unsubscribe": ThreadUnsubscribeResponse;
@@ -377,8 +421,10 @@ export type CodexClientResponses = {
   readonly "thread/attachmentOwner/list": ThreadAttachmentOwnerListResponse;
   readonly "thread/attachment/remove": ThreadAttachmentRemoveResponse;
   readonly "thread/section/move": ThreadSectionMoveResponse;
+  readonly "thread/environment/attach": ThreadEnvironmentAttachResponse;
   readonly "thread/settings/update": ThreadSettingsUpdateResponse;
   readonly "thread/memoryMode/set": ThreadMemoryModeSetResponse;
+  readonly "thread/memory/read": ThreadMemoryReadResponse;
   readonly "memory/status": MemoryStatusResponse;
   readonly "memory/reset": MemoryResetResponse;
   readonly "rollout/compress": RolloutCompressResponse;
@@ -403,12 +449,20 @@ export type CodexClientResponses = {
   readonly "threadSection/update": ThreadSectionUpdateResponse;
   readonly "threadSection/delete": ThreadSectionDeleteResponse;
   readonly "thread/search": ThreadSearchResponse;
+  readonly "thread/search/stream": ThreadSearchResponse;
+  readonly "thread/search/cancel": ThreadSearchCancelResponse;
+  readonly "thread/search/stream/cancel": ThreadSearchCancelResponse;
   readonly "thread/searchOccurrences": ThreadSearchOccurrencesResponse;
   readonly "thread/loaded/list": ThreadLoadedListResponse;
   readonly "thread/read": ThreadReadResponse;
+  readonly "thread/readState/update": ThreadReadStateUpdateResponse;
   readonly "thread/turns/list": ThreadTurnsListResponse;
+  readonly "thread/metadata/list": ThreadMetadataListResponse;
   readonly "thread/items/list": ThreadItemsListResponse;
+  readonly "thread/items/read": ThreadItemsReadResponse;
+  readonly "thread/guardianReview": ThreadGuardianReviewResponse;
   readonly "thread/inject_items": ThreadInjectItemsResponse;
+  readonly "thread/prepareApprovedPlan": ThreadPrepareApprovedPlanResponse;
   readonly "skills/list": SkillsListResponse;
   readonly "skills/extraRoots/set": SkillsExtraRootsSetResponse;
   readonly "hooks/list": HooksListResponse;
@@ -432,6 +486,7 @@ export type CodexClientResponses = {
   readonly "fs/readFile": FsReadFileResponse;
   readonly "fs/writeFile": FsWriteFileResponse;
   readonly "fs/createDirectory": FsCreateDirectoryResponse;
+  readonly "fs/createUniqueDirectory": FsCreateUniqueDirectoryResponse;
   readonly "fs/getMetadata": FsGetMetadataResponse;
   readonly "fs/readDirectory": FsReadDirectoryResponse;
   readonly "fs/remove": FsRemoveResponse;
@@ -451,12 +506,16 @@ export type CodexClientResponses = {
   readonly "thread/realtime/appendSpeech": ThreadRealtimeAppendSpeechResponse;
   readonly "thread/realtime/stop": ThreadRealtimeStopResponse;
   readonly "thread/timeline/list": ThreadTimelineListResponse;
+  readonly "thread/realtime/list": ThreadRealtimeListResponse;
   readonly "thread/realtime/listVoices": ThreadRealtimeListVoicesResponse;
   readonly "review/start": ReviewStartResponse;
   readonly "model/list": ModelListResponse;
   readonly "account/gatewayOAuth/read": GatewayOAuthReadResponse;
   readonly "account/gatewayOAuth/login": GatewayOAuthLoginResponse;
   readonly "account/gatewayOAuth/cancel": GatewayOAuthCancelResponse;
+  readonly "modelProvider/list": ModelProviderListResponse;
+  readonly "modelProvider/config/write": ModelProviderConfigWriteResponse;
+  readonly "modelProvider/default/set": ConfigWriteResponse;
   readonly "modelProvider/capabilities/read": ModelProviderCapabilitiesReadResponse;
   readonly "experimentalFeature/list": ExperimentalFeatureListResponse;
   readonly "permissionProfile/list": PermissionProfileListResponse;
@@ -485,15 +544,22 @@ export type CodexClientResponses = {
   readonly "account/login/start": LoginAccountResponse;
   readonly "account/bedrock/discover": BedrockDiscoverResponse;
   readonly "account/bedrock/setup": BedrockSetupResponse;
+  readonly "account/gcp/setup": GcpSetupResponse;
   readonly "account/bedrock/checkGovCloudRequirements": BedrockCheckGovCloudRequirementsResponse;
   readonly "account/login/cancel": CancelLoginAccountResponse;
+  readonly "accountSession/list": AccountSessionsResponse;
+  readonly "accountSession/switch": AccountSessionsSwitchResponse;
   readonly "account/logout": LogoutAccountResponse;
+  readonly "account/securitySetup/read": GetAccountSecuritySetupResponse;
   readonly "account/rateLimits/read": GetAccountRateLimitsResponse;
   readonly "account/rateLimitResetCredit/consume": ConsumeAccountRateLimitResetCreditResponse;
   readonly "account/usage/read": GetAccountTokenUsageResponse;
+  readonly "account/voiceSettings/read": AccountVoiceSettingsReadResponse;
+  readonly "account/voiceSettings/write": AccountVoiceSettingsWriteResponse;
   readonly "account/workspaceMessages/read": GetWorkspaceMessagesResponse;
   readonly "account/sendAddCreditsNudgeEmail": SendAddCreditsNudgeEmailResponse;
   readonly "feedback/upload": FeedbackUploadResponse;
+  readonly "feedback/save": FeedbackSaveResponse;
   readonly "command/exec": CommandExecResponse;
   readonly "command/exec/write": CommandExecWriteResponse;
   readonly "command/exec/terminate": CommandExecTerminateResponse;
@@ -542,6 +608,8 @@ export const CodexClientMethodNames = [
   "thread/start",
   "thread/resume",
   "thread/fork",
+  "thread/sample",
+  "thread/sample/cancel",
   "thread/archive",
   "thread/delete",
   "thread/unsubscribe",
@@ -564,8 +632,10 @@ export const CodexClientMethodNames = [
   "thread/attachmentOwner/list",
   "thread/attachment/remove",
   "thread/section/move",
+  "thread/environment/attach",
   "thread/settings/update",
   "thread/memoryMode/set",
+  "thread/memory/read",
   "memory/status",
   "memory/reset",
   "rollout/compress",
@@ -590,12 +660,20 @@ export const CodexClientMethodNames = [
   "threadSection/update",
   "threadSection/delete",
   "thread/search",
+  "thread/search/stream",
+  "thread/search/cancel",
+  "thread/search/stream/cancel",
   "thread/searchOccurrences",
   "thread/loaded/list",
   "thread/read",
+  "thread/readState/update",
   "thread/turns/list",
+  "thread/metadata/list",
   "thread/items/list",
+  "thread/items/read",
+  "thread/guardianReview",
   "thread/inject_items",
+  "thread/prepareApprovedPlan",
   "skills/list",
   "skills/extraRoots/set",
   "hooks/list",
@@ -619,6 +697,7 @@ export const CodexClientMethodNames = [
   "fs/readFile",
   "fs/writeFile",
   "fs/createDirectory",
+  "fs/createUniqueDirectory",
   "fs/getMetadata",
   "fs/readDirectory",
   "fs/remove",
@@ -638,12 +717,16 @@ export const CodexClientMethodNames = [
   "thread/realtime/appendSpeech",
   "thread/realtime/stop",
   "thread/timeline/list",
+  "thread/realtime/list",
   "thread/realtime/listVoices",
   "review/start",
   "model/list",
   "account/gatewayOAuth/read",
   "account/gatewayOAuth/login",
   "account/gatewayOAuth/cancel",
+  "modelProvider/list",
+  "modelProvider/config/write",
+  "modelProvider/default/set",
   "modelProvider/capabilities/read",
   "experimentalFeature/list",
   "permissionProfile/list",
@@ -672,15 +755,22 @@ export const CodexClientMethodNames = [
   "account/login/start",
   "account/bedrock/discover",
   "account/bedrock/setup",
+  "account/gcp/setup",
   "account/bedrock/checkGovCloudRequirements",
   "account/login/cancel",
+  "accountSession/list",
+  "accountSession/switch",
   "account/logout",
+  "account/securitySetup/read",
   "account/rateLimits/read",
   "account/rateLimitResetCredit/consume",
   "account/usage/read",
+  "account/voiceSettings/read",
+  "account/voiceSettings/write",
   "account/workspaceMessages/read",
   "account/sendAddCreditsNudgeEmail",
   "feedback/upload",
+  "feedback/save",
   "command/exec",
   "command/exec/write",
   "command/exec/terminate",
@@ -718,6 +808,8 @@ export const CodexClientResponseSchemas = {
   "thread/start": ThreadStartResponseSchema,
   "thread/resume": ThreadResumeResponseSchema,
   "thread/fork": ThreadForkResponseSchema,
+  "thread/sample": ThreadSampleResponseSchema,
+  "thread/sample/cancel": ThreadSampleCancelResponseSchema,
   "thread/archive": ThreadArchiveResponseSchema,
   "thread/delete": ThreadDeleteResponseSchema,
   "thread/unsubscribe": ThreadUnsubscribeResponseSchema,
@@ -740,8 +832,10 @@ export const CodexClientResponseSchemas = {
   "thread/attachmentOwner/list": ThreadAttachmentOwnerListResponseSchema,
   "thread/attachment/remove": ThreadAttachmentRemoveResponseSchema,
   "thread/section/move": ThreadSectionMoveResponseSchema,
+  "thread/environment/attach": ThreadEnvironmentAttachResponseSchema,
   "thread/settings/update": ThreadSettingsUpdateResponseSchema,
   "thread/memoryMode/set": ThreadMemoryModeSetResponseSchema,
+  "thread/memory/read": ThreadMemoryReadResponseSchema,
   "memory/status": MemoryStatusResponseSchema,
   "memory/reset": MemoryResetResponseSchema,
   "rollout/compress": RolloutCompressResponseSchema,
@@ -766,12 +860,20 @@ export const CodexClientResponseSchemas = {
   "threadSection/update": ThreadSectionUpdateResponseSchema,
   "threadSection/delete": ThreadSectionDeleteResponseSchema,
   "thread/search": ThreadSearchResponseSchema,
+  "thread/search/stream": ThreadSearchResponseSchema,
+  "thread/search/cancel": ThreadSearchCancelResponseSchema,
+  "thread/search/stream/cancel": ThreadSearchCancelResponseSchema,
   "thread/searchOccurrences": ThreadSearchOccurrencesResponseSchema,
   "thread/loaded/list": ThreadLoadedListResponseSchema,
   "thread/read": ThreadReadResponseSchema,
+  "thread/readState/update": ThreadReadStateUpdateResponseSchema,
   "thread/turns/list": ThreadTurnsListResponseSchema,
+  "thread/metadata/list": ThreadMetadataListResponseSchema,
   "thread/items/list": ThreadItemsListResponseSchema,
+  "thread/items/read": ThreadItemsReadResponseSchema,
+  "thread/guardianReview": ThreadGuardianReviewResponseSchema,
   "thread/inject_items": ThreadInjectItemsResponseSchema,
+  "thread/prepareApprovedPlan": ThreadPrepareApprovedPlanResponseSchema,
   "skills/list": SkillsListResponseSchema,
   "skills/extraRoots/set": SkillsExtraRootsSetResponseSchema,
   "hooks/list": HooksListResponseSchema,
@@ -795,6 +897,7 @@ export const CodexClientResponseSchemas = {
   "fs/readFile": FsReadFileResponseSchema,
   "fs/writeFile": FsWriteFileResponseSchema,
   "fs/createDirectory": FsCreateDirectoryResponseSchema,
+  "fs/createUniqueDirectory": FsCreateUniqueDirectoryResponseSchema,
   "fs/getMetadata": FsGetMetadataResponseSchema,
   "fs/readDirectory": FsReadDirectoryResponseSchema,
   "fs/remove": FsRemoveResponseSchema,
@@ -814,12 +917,16 @@ export const CodexClientResponseSchemas = {
   "thread/realtime/appendSpeech": ThreadRealtimeAppendSpeechResponseSchema,
   "thread/realtime/stop": ThreadRealtimeStopResponseSchema,
   "thread/timeline/list": ThreadTimelineListResponseSchema,
+  "thread/realtime/list": ThreadRealtimeListResponseSchema,
   "thread/realtime/listVoices": ThreadRealtimeListVoicesResponseSchema,
   "review/start": ReviewStartResponseSchema,
   "model/list": ModelListResponseSchema,
   "account/gatewayOAuth/read": GatewayOAuthReadResponseSchema,
   "account/gatewayOAuth/login": GatewayOAuthLoginResponseSchema,
   "account/gatewayOAuth/cancel": GatewayOAuthCancelResponseSchema,
+  "modelProvider/list": ModelProviderListResponseSchema,
+  "modelProvider/config/write": ModelProviderConfigWriteResponseSchema,
+  "modelProvider/default/set": ConfigWriteResponseSchema,
   "modelProvider/capabilities/read": ModelProviderCapabilitiesReadResponseSchema,
   "experimentalFeature/list": ExperimentalFeatureListResponseSchema,
   "permissionProfile/list": PermissionProfileListResponseSchema,
@@ -848,15 +955,22 @@ export const CodexClientResponseSchemas = {
   "account/login/start": LoginAccountResponseSchema,
   "account/bedrock/discover": BedrockDiscoverResponseSchema,
   "account/bedrock/setup": BedrockSetupResponseSchema,
+  "account/gcp/setup": GcpSetupResponseSchema,
   "account/bedrock/checkGovCloudRequirements": BedrockCheckGovCloudRequirementsResponseSchema,
   "account/login/cancel": CancelLoginAccountResponseSchema,
+  "accountSession/list": AccountSessionsResponseSchema,
+  "accountSession/switch": AccountSessionsSwitchResponseSchema,
   "account/logout": LogoutAccountResponseSchema,
+  "account/securitySetup/read": GetAccountSecuritySetupResponseSchema,
   "account/rateLimits/read": GetAccountRateLimitsResponseSchema,
   "account/rateLimitResetCredit/consume": ConsumeAccountRateLimitResetCreditResponseSchema,
   "account/usage/read": GetAccountTokenUsageResponseSchema,
+  "account/voiceSettings/read": AccountVoiceSettingsReadResponseSchema,
+  "account/voiceSettings/write": AccountVoiceSettingsWriteResponseSchema,
   "account/workspaceMessages/read": GetWorkspaceMessagesResponseSchema,
   "account/sendAddCreditsNudgeEmail": SendAddCreditsNudgeEmailResponseSchema,
   "feedback/upload": FeedbackUploadResponseSchema,
+  "feedback/save": FeedbackSaveResponseSchema,
   "command/exec": CommandExecResponseSchema,
   "command/exec/write": CommandExecWriteResponseSchema,
   "command/exec/terminate": CommandExecTerminateResponseSchema,
@@ -885,8 +999,7 @@ import type { ApplyPatchApprovalResponse } from "../../../vendor/openai-codex-ap
 import type { AttestationGenerateResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/AttestationGenerateResponse.js";
 import type { ChatgptAuthTokensRefreshResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/ChatgptAuthTokensRefreshResponse.js";
 import type { CommandExecutionRequestApprovalResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/CommandExecutionRequestApprovalResponse.js";
-import type { CurrentTimeReadResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/CurrentTimeReadResponse.js";
-import type { DynamicToolCallResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/DynamicToolCallResponse.js";
+import type { DynamicToolCallResult } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/DynamicToolCallResult.js";
 import type { ExecCommandApprovalResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/ExecCommandApprovalResponse.js";
 import type { FileChangeRequestApprovalResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/FileChangeRequestApprovalResponse.js";
 import type { McpServerElicitationRequestResponse } from "../../../vendor/openai-codex-app-server-protocol/typescript/v2/McpServerElicitationRequestResponse.js";
@@ -896,8 +1009,6 @@ import ApplyPatchApprovalResponseSchema from "../../../vendor/openai-codex-app-s
 import AttestationGenerateResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/AttestationGenerateResponse.json" with { type: "json" };
 import ChatgptAuthTokensRefreshResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/ChatgptAuthTokensRefreshResponse.json" with { type: "json" };
 import CommandExecutionRequestApprovalResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/CommandExecutionRequestApprovalResponse.json" with { type: "json" };
-import CurrentTimeReadResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/CurrentTimeReadResponse.json" with { type: "json" };
-import DynamicToolCallResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/DynamicToolCallResponse.json" with { type: "json" };
 import ExecCommandApprovalResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/ExecCommandApprovalResponse.json" with { type: "json" };
 import FileChangeRequestApprovalResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/FileChangeRequestApprovalResponse.json" with { type: "json" };
 import McpServerElicitationRequestResponseSchema from "../../../vendor/openai-codex-app-server-protocol/json-schema/McpServerElicitationRequestResponse.json" with { type: "json" };
@@ -911,10 +1022,9 @@ export type CodexServerResponses = {
   readonly "item/tool/requestUserInput": ToolRequestUserInputResponse;
   readonly "mcpServer/elicitation/request": McpServerElicitationRequestResponse;
   readonly "item/permissions/requestApproval": PermissionsRequestApprovalResponse;
-  readonly "item/tool/call": DynamicToolCallResponse;
+  readonly "item/tool/call": DynamicToolCallResult;
   readonly "account/chatgptAuthTokens/refresh": ChatgptAuthTokensRefreshResponse;
   readonly "attestation/generate": AttestationGenerateResponse;
-  readonly "currentTime/read": CurrentTimeReadResponse;
   readonly "applyPatchApproval": ApplyPatchApprovalResponse;
   readonly "execCommandApproval": ExecCommandApprovalResponse;
 };
@@ -939,7 +1049,6 @@ export const CodexServerMethodNames = [
   "item/tool/call",
   "account/chatgptAuthTokens/refresh",
   "attestation/generate",
-  "currentTime/read",
   "applyPatchApproval",
   "execCommandApproval",
 ] as const satisfies readonly (keyof CodexServerResponses)[];
@@ -950,10 +1059,8 @@ export const CodexServerResponseSchemas = {
   "item/tool/requestUserInput": ToolRequestUserInputResponseSchema,
   "mcpServer/elicitation/request": McpServerElicitationRequestResponseSchema,
   "item/permissions/requestApproval": PermissionsRequestApprovalResponseSchema,
-  "item/tool/call": DynamicToolCallResponseSchema,
   "account/chatgptAuthTokens/refresh": ChatgptAuthTokensRefreshResponseSchema,
   "attestation/generate": AttestationGenerateResponseSchema,
-  "currentTime/read": CurrentTimeReadResponseSchema,
   "applyPatchApproval": ApplyPatchApprovalResponseSchema,
   "execCommandApproval": ExecCommandApprovalResponseSchema,
 } as const;

@@ -76,21 +76,26 @@ const defaultReasoningEffort = (
 const toCodexModel = (
   model: PiModel<string>,
   providerDisplayName: string,
-  defaultKey?: string
+  defaultKey?: string,
+  labels?: ReadonlyMap<string, string>
 ): CodexModel => {
   const key = modelKey(model);
   const efforts = reasoningOptions(model);
   return {
     additionalSpeedTiers: [],
     availabilityNux: null,
-    availableAccessPrograms: { cyber: [] },
+    availableAccessPrograms: {
+      cyber: [],
+      daybreakAvailability: "unavailableForModel",
+    },
     defaultReasoningEffort: defaultReasoningEffort(efforts),
     defaultServiceTier: null,
     description: `${model.provider} · ${model.api} · ${model.contextWindow.toLocaleString()} token context`,
     displayName:
-      model.provider === OPENAI_CODEX_PROVIDER
+      labels?.get(key) ??
+      (model.provider === OPENAI_CODEX_PROVIDER
         ? model.name
-        : `[${providerDisplayName}] ${model.name}`,
+        : `[${providerDisplayName}] ${model.name}`),
     hidden: false,
     id: key,
     inputModalities: model.input,
@@ -117,14 +122,22 @@ export class PiModelCatalog {
     }
   }
 
+  allows(key: string): boolean {
+    return this.#preferences?.models?.has(key) ?? true;
+  }
+
+  #available(): PiModel<string>[] {
+    return this.#modelRuntime.modelRegistry
+      .getAvailable()
+      .filter((model) => isChatModel(model) && this.allows(modelKey(model)));
+  }
+
   async writePreferences(params: ConfigBatchWriteParams, signal: AbortSignal) {
     if (!this.#preferences) {
       throw new Error("Remote model preferences unavailable");
     }
     await this.#modelRuntime.refreshModels(signal);
-    const available = this.#modelRuntime.modelRegistry
-      .getAvailable()
-      .filter(isChatModel);
+    const available = this.#available();
     return this.#preferences.write(params, (next, provider) => {
       const selected = next.model
         ? this.resolve(next.model)
@@ -176,6 +189,30 @@ export class PiModelCatalog {
     );
   }
 
+  providers() {
+    const available = this.#available();
+    const primary = this.#defaultModel(available);
+    if (!primary) {
+      throw new Error("No configured Pi provider");
+    }
+    return {
+      canChangeDefault: false,
+      data: [...new Set(available.map((m) => m.provider))].map((id) => ({
+        baseUrl: null,
+        canEdit: false,
+        id,
+        name: this.#modelRuntime.modelRegistry.getProviderDisplayName(id) ?? id,
+        settings:
+          id === "openai" || id === OPENAI_CODEX_PROVIDER
+            ? { type: "openai" as const }
+            : {
+                auth: { envKey: null, mode: "externallyConfigured" as const },
+                type: "customGateway" as const,
+              },
+      })),
+      defaultProviderId: primary.provider,
+    };
+  }
   async list(
     params: ModelListParams,
     signal?: AbortSignal
@@ -186,9 +223,7 @@ export class PiModelCatalog {
       Math.max(params.limit ?? DEFAULT_PAGE_SIZE, 1),
       MAX_PAGE_SIZE
     );
-    const models = this.#modelRuntime.modelRegistry
-      .getAvailable()
-      .filter(isChatModel);
+    const models = this.#available();
     const defaultModel = this.#defaultModel(models);
     const defaultKey = defaultModel ? modelKey(defaultModel) : undefined;
     const page = models.slice(offset, offset + pageSize);
@@ -200,7 +235,8 @@ export class PiModelCatalog {
           this.#modelRuntime.modelRegistry.getProviderDisplayName(
             model.provider
           ),
-          defaultKey
+          defaultKey,
+          this.#preferences?.models
         )
       ),
       nextCursor:
@@ -210,9 +246,15 @@ export class PiModelCatalog {
 
   resolve(key?: string | null): PiModel<string> | undefined {
     if (!key) {
-      return this.#defaultModel(
-        this.#modelRuntime.modelRegistry.getAvailable().filter(isChatModel)
+      return this.#defaultModel(this.#available());
+    }
+    // Some Remote clients send the decoded upstream ID on a new thread.
+    // Only resolve exact, unambiguous IDs from the host's explicit allowlist.
+    if (!this.allows(key)) {
+      const matching = this.#available().filter(
+        (model) => model.id === key || `${model.provider}/${model.id}` === key
       );
+      return matching.length === 1 ? matching[0] : undefined;
     }
     const identity = decodeModelKey(key);
     const model = identity

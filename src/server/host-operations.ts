@@ -25,6 +25,7 @@ import { registerCommandExec } from "./command-exec.js";
 import { startCommandProcess } from "./command-process.js";
 import type { CommandProcess } from "./command-process.js";
 import { registerFileSearch } from "./file-search.js";
+import { createUniqueDirectory } from "./unique-directory.js";
 
 interface ProcessOutput {
   buffers: Buffer[];
@@ -228,6 +229,7 @@ export const registerHostOperations = (
     watches.delete(params.watchId);
     return {};
   });
+  connection.registerRequest("fs/createUniqueDirectory", createUniqueDirectory);
   connection.registerRequest("fs/createDirectory", async (params) => {
     await mkdir(absolutePath(params.path), {
       recursive: params.recursive ?? true,

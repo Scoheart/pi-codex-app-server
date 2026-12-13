@@ -3,6 +3,25 @@ import type { JsonRpcConnection } from "../protocol/json-rpc-connection.js";
 export const registerNeutralCompatibilityResponses = (
   connection: JsonRpcConnection
 ): void => {
+  connection.registerRequest("accountSession/list", () => ({
+    activeSessionId: null,
+    sessions: [],
+  }));
+  connection.registerRequest("account/securitySetup/read", () => ({
+    notice: null,
+  }));
+  connection.registerRequest("account/voiceSettings/read", () => ({
+    selected: "",
+    voices: [],
+  }));
+  connection.registerRequest("thread/memory/read", () => ({ summary: null }));
+  connection.registerRequest("thread/realtime/list", () => ({
+    coverage: "unsupported" as const,
+    data: [],
+    nextCursor: null,
+    projectedThroughItemIndex: 0,
+    snapshotEnd: 0,
+  }));
   connection.registerRequest("configRequirements/read", () => ({
     requirements: null,
     supportsIndependentSpeedModes: false,

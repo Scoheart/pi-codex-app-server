@@ -123,7 +123,7 @@ export const textPrompt = (input: readonly UserInput[]): string =>
         }
         case "audio":
         case "localAudio": {
-          return `[Audio input: ${"url" in part ? part.url : part.path}]`;
+          return "";
         }
         case "image":
         case "localImage": {
@@ -305,7 +305,13 @@ export class PiLiveSessionManager {
     entries?: SessionEntry[]
   ): Promise<ThreadStartResponse> {
     const cwd = path.resolve(params.cwd ?? process.cwd());
-    const model = this.#modelCatalog.resolve(params.model);
+    let model = this.#modelCatalog.resolve(params.model);
+    if (!model && params.allowProviderModelFallback && params.modelProvider) {
+      const fallback = this.#modelCatalog.resolve();
+      if (fallback?.provider === params.modelProvider) {
+        model = fallback;
+      }
+    }
     if (!model) {
       throw new Error(`Unknown Pi model: ${params.model}`);
     }
@@ -594,6 +600,9 @@ export class PiLiveSessionManager {
     try {
       const owner = await this.attachOwner(threadId);
       if (owner) {
+        if (params.model && !this.#modelCatalog.allows(params.model)) {
+          throw new Error(`Unknown Pi model: ${params.model}`);
+        }
         await owner.request({
           id: randomUUID(),
           method: "thread/settings/update",
@@ -636,6 +645,13 @@ export class PiLiveSessionManager {
     }
   }
 
+  #effectiveModel(model: string) {
+    if (this.#modelCatalog.allows(model)) {
+      return model;
+    }
+    const fallback = this.#modelCatalog.resolve();
+    return fallback ? PiModelCatalog.key(fallback) : model;
+  }
   executionSettings(
     threadId: string,
     manager?: SessionManager
@@ -655,9 +671,12 @@ export class PiLiveSessionManager {
     const model =
       pending.model ??
       `${encodeURIComponent(provider)}/${encodeURIComponent(modelId)}`;
+    const selected = this.#effectiveModel(model);
     return {
-      model,
-      modelProvider: decodeURIComponent(model.slice(0, model.indexOf("/"))),
+      model: selected,
+      modelProvider: decodeURIComponent(
+        selected.slice(0, selected.indexOf("/"))
+      ),
       reasoningEffort:
         pending.effort ?? session?.thinkingLevel ?? context.thinkingLevel,
     };
@@ -692,6 +711,9 @@ export class PiLiveSessionManager {
       return accepted;
     }
     if (owner) {
+      if (params.model && !this.#modelCatalog.allows(params.model)) {
+        throw new Error(`Unknown Pi model: ${params.model}`);
+      }
       const result = await owner.request({
         id: randomUUID(),
         method: "turn/start",
@@ -717,10 +739,21 @@ export class PiLiveSessionManager {
     if (loaded.active || loaded.session.isStreaming) {
       throw new Error(`Thread is already running: ${params.threadId}`);
     }
-    await applyThreadSettings(
-      this.#settingsTarget(loaded.session),
-      turnThreadSettings(params)
-    );
+    const overrides = turnThreadSettings(params);
+    const selected = loaded.session.model;
+    if (
+      !overrides.model &&
+      selected &&
+      !this.#modelCatalog.allows(PiModelCatalog.key(selected))
+    ) {
+      // A restored Pi session can refer to a model removed from the host catalog.
+      const fallback = this.#modelCatalog.resolve();
+      if (!fallback) {
+        throw new Error("No configured Remote model is available");
+      }
+      overrides.model = PiModelCatalog.key(fallback);
+    }
+    await applyThreadSettings(this.#settingsTarget(loaded.session), overrides);
     const active = this.#begin(loaded, params.threadId, params.rootTurnId);
     const userItem: ThreadItem = {
       clientId: params.clientUserMessageId ?? null,
@@ -1528,11 +1561,13 @@ export class PiLiveSessionManager {
     return {
       agentNickname: null,
       agentRole: null,
+      attachedToThreadId: null,
       canAcceptDirectInput: true,
       cliVersion: `pi-${PI_VERSION}`,
       createdAt: now,
       cwd: session.sessionManager.getCwd(),
       daybreakEnabled: null,
+      daybreakProgramPropagationEnrolled: null,
       environments: null,
       ephemeral: !session.sessionFile,
       extra: null,

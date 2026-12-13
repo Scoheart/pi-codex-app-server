@@ -21,7 +21,9 @@ const normalizePath = (value: string): string =>
   process.platform === "win32"
     ? path.resolve(value).toLowerCase()
     : path.resolve(value);
-const projectResponse = (project: StoredProject): Project => ({
+const projectResponse = (
+  project: StoredProject
+): Project & { position: number } => ({
   ...project,
   recencyAt: project.updatedAt,
   roots: [...project.roots],

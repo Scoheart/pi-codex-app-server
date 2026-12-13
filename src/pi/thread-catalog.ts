@@ -1,3 +1,5 @@
+import { setImmediate } from "node:timers/promises";
+
 import { VERSION as PI_VERSION } from "@earendil-works/pi-coding-agent";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
 import { orderBy } from "es-toolkit";
@@ -7,6 +9,7 @@ import type { Thread } from "../../vendor/openai-codex-app-server-protocol/types
 import type { ThreadListParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadListParams.js";
 import type { ThreadListResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadListResponse.js";
 import type { ThreadSearchParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSearchParams.js";
+import type { ThreadSearchResult } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSearchResult.js";
 import type { MetadataDatabase } from "../storage/metadata-database.js";
 import type { ThreadMetadata } from "../storage/metadata-records.js";
 import { projectPiConversation } from "./conversation-projector.js";
@@ -61,11 +64,13 @@ const projectThread = (
   return {
     agentNickname: null,
     agentRole: null,
+    attachedToThreadId: null,
     canAcceptDirectInput: null,
     cliVersion: `pi-${PI_VERSION}`,
     createdAt,
     cwd: session.cwd,
     daybreakEnabled: null,
+    daybreakProgramPropagationEnrolled: null,
     environments: null,
     ephemeral: false,
     extra: null,
@@ -79,7 +84,10 @@ const projectThread = (
     originator: null,
     parentThreadId: null,
     path: session.path,
-    preview: session.firstMessage,
+    preview:
+      session.firstMessage.length > 320
+        ? `${session.firstMessage.slice(0, 319).toWellFormed()}…`
+        : session.firstMessage,
     projectId: metadata?.projectId ?? null,
     reasoningEffort: session.effort ?? null,
     recencyAt: updatedAt,
@@ -112,6 +120,16 @@ const acceptsPi = (params: ThreadListParams): boolean => {
   );
 };
 
+const ids = (values?: string[] | null) => {
+  if (!values) {
+    return;
+  }
+  if (values.length > 100 || values.some((value) => !value.trim())) {
+    throw new Error("Expected at most 100 nonempty thread IDs");
+  }
+  return new Set(values);
+};
+
 export class PiThreadCatalog {
   readonly #database: MetadataDatabase;
   readonly #sessionRepository: PiSessionRepository;
@@ -138,23 +156,37 @@ export class PiThreadCatalog {
     return this.publication ? await this.publication.select(all) : all;
   }
 
-  async search(params: ThreadSearchParams) {
+  async search(
+    params: ThreadSearchParams,
+    signal?: AbortSignal,
+    partial?: (hit: ThreadSearchResult) => void
+  ) {
     const query = searchQuery(params.searchTerm);
     const sessions = acceptsPi(params) ? await this.published() : [];
-    const matches = sessions.flatMap((session) => {
+    const matches: ThreadSearchResult[] = [];
+    for (const [index, session] of sessions.entries()) {
+      if (signal && index % 32 === 0) {
+        // eslint-disable-next-line no-await-in-loop -- Yield between batches so the same client can cancel.
+        await setImmediate();
+        signal.throwIfAborted();
+      }
       if (
         (this.#database.getThread(session.id)?.archived ?? false) !==
         (params.archived === true)
       ) {
-        return [];
+        continue;
       }
       const hit =
         matchSnippet(session.name ?? "", query) ??
         matchSnippet(session.allMessagesText, query);
-      return hit
-        ? [{ snippet: hit.snippet, thread: this.describe(session) }]
-        : [];
-    });
+      if (hit) {
+        const result = { snippet: hit.snippet, thread: this.describe(session) };
+        matches.push(result);
+        if (matches.length <= 5) {
+          partial?.(result);
+        }
+      }
+    }
     const sorted = orderBy(
       matches,
       [
@@ -173,20 +205,25 @@ export class PiThreadCatalog {
   }
 
   async list(params: ThreadListParams): Promise<ThreadListResponse> {
-    const all = params.useStateDbOnly
-      ? this.#sessionRepository.cachedList()
-      : await this.#sessionRepository.list();
+    const included = ids(params.includedThreadIds);
+    const excluded = ids(params.excludedThreadIds);
+    const all =
+      params.useStateDbOnly && !included
+        ? this.#sessionRepository.cachedList()
+        : await this.#sessionRepository.list();
     const sessions: readonly CatalogSession[] = this.publication
       ? await this.publication.select(all)
       : all;
     const requestedCwds = requestedWorkingDirectories(params.cwd);
     const requestedArchived = params.archived === true;
     const normalizedSearch = params.searchTerm?.trim().toLocaleLowerCase();
-    const allowed = acceptsPi(params);
+    const allowed = acceptsPi(params) && !params.attachedToThreadId;
     const threads = sessions
       .filter(
         (session) =>
           allowed &&
+          (!included || included.has(session.id)) &&
+          !excluded?.has(session.id) &&
           (!params.modelProviders?.length ||
             params.modelProviders.includes(session.modelProvider ?? "pi"))
       )
@@ -242,6 +279,7 @@ export class PiThreadCatalog {
       data: page,
       nextCursor:
         nextOffset < sorted.length ? `${CURSOR_PREFIX}${nextOffset}` : null,
+      readStates: null,
     };
   }
 
@@ -253,16 +291,24 @@ export class PiThreadCatalog {
     } = this.sections.get(session.id);
     return {
       ...projectThread(session, this.#database.getThread(session.id)),
+      historyMode: this.#historyMode(session.id),
       ...readRemoteMetadata(this.#database, session.id),
       ...section,
     };
   }
 
+  #historyMode(id: string) {
+    return this.#database.getRemoteState(`pi-history-mode:${id}`) ===
+      "paginated"
+      ? ("paginated" as const)
+      : ("legacy" as const);
+  }
   async read(
     threadId: string,
-    includeTurns = false
+    includeTurns = false,
+    snapshot?: NonNullable<Awaited<ReturnType<PiSessionRepository["read"]>>>
   ): Promise<Thread | undefined> {
-    const loaded = await this.#sessionRepository.read(threadId);
+    const loaded = snapshot ?? (await this.#sessionRepository.read(threadId));
     if (!loaded) {
       return undefined;
     }
@@ -292,6 +338,7 @@ export class PiThreadCatalog {
       section,
       readRemoteMetadata(this.#database, threadId)
     );
+    thread.historyMode = this.#historyMode(threadId);
     thread.model = sessionContext?.model
       ? `${encodeURIComponent(sessionContext.model.provider)}/${encodeURIComponent(sessionContext.model.modelId)}`
       : null;

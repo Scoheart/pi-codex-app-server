@@ -251,6 +251,10 @@ export class MetadataDatabase {
     return row ? z.json().parse(row.value) : undefined;
   }
 
+  deleteRemoteState(key: string): void {
+    this.#database.delete(remoteState).where(eq(remoteState.key, key)).run();
+  }
+
   setRemoteState(key: string, value: JsonValue): void {
     const updatedAt = Date.now();
     this.#database

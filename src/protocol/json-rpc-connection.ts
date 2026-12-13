@@ -34,6 +34,7 @@ import {
 } from "./validation.js";
 
 export interface JsonRpcRequestContext {
+  readonly requestId?: string | number;
   readonly clientId: string;
   readonly signal: AbortSignal;
 }
@@ -96,6 +97,14 @@ const initializationError = (
   return initialized ? undefined : "Not initialized";
 };
 
+const deferred = new Set([
+  "command/exec",
+  "command/exec/write",
+  "process/writeStdin",
+  "thread/search",
+  "thread/search/stream",
+  "fuzzyFileSearch",
+]);
 export class JsonRpcConnection {
   readonly #abortController = new AbortController();
   readonly #clientId: string;
@@ -348,15 +357,12 @@ export class JsonRpcConnection {
 
     const response = this.#peer.receiveAndSend(
       addJsonRpcVersion(message),
-      this.#context,
+      "id" in message && message.id !== null && message.id !== undefined
+        ? { ...this.#context, requestId: message.id }
+        : this.#context,
       this.#context
     );
-    if (
-      message.method === "command/exec" ||
-      message.method === "command/exec/write" ||
-      message.method === "process/writeStdin" ||
-      message.method === "fuzzyFileSearch"
-    ) {
+    if (deferred.has(message.method ?? "")) {
       // Process exit and backpressured stdin must not block control or disconnect handling.
       this.#deferredRequests.add(response);
       void this.#finishDeferredRequest(response);

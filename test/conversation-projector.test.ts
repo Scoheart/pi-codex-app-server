@@ -79,6 +79,45 @@ describe("Pi conversation projection", () => {
     }
   );
 
+  test("clears transient failures after a retry without losing genuine failures", () => {
+    const [user, success] = ordinaryEntries;
+    if (!user || !success || success.message.role !== "assistant") {
+      throw new Error("expected assistant fixture");
+    }
+    const failed = {
+      ...success,
+      id: "error",
+      message: {
+        ...success.message,
+        content: [],
+        errorMessage: "temporary",
+        stopReason: "error" as const,
+      },
+    };
+    expect(
+      projectPiConversation([user, failed], "/workspace")[0]
+    ).toMatchObject({
+      error: { message: "temporary" },
+      status: "failed",
+    });
+    expect(
+      projectPiConversation([user, failed, success], "/workspace")[0]
+    ).toMatchObject({ error: null, status: "completed" });
+    expect(
+      projectPiConversation(
+        [
+          user,
+          failed,
+          {
+            ...success,
+            message: { ...success.message, stopReason: "aborted" },
+          },
+        ],
+        "/workspace"
+      )[0]
+    ).toMatchObject({ error: null, status: "interrupted" });
+  });
+
   test("does not create a turn for system-only history", () => {
     expect(
       projectPiConversation([historicalMessage("system")], "/workspace")
@@ -281,6 +320,7 @@ describe("Pi conversation projection", () => {
       delivery: null,
       id: "assistant-2:0",
       memoryCitation: null,
+      moderation: null,
       phase: "final_answer",
       questions: null,
       text: "Found the entry point.",

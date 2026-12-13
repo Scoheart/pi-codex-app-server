@@ -2,7 +2,7 @@
 
 ## Install
 
-Use Pi 1.2.0 and Node.js 22.19 or newer. Node 24 or 26 is recommended for SQLite. Install the fork with `pi install npm:@pi-switch/pi-codex-app-server` after its first npm release. The unscoped npm name installs upstream.
+Use Pi 1.10.0 and Node.js 22.19 or newer. Node 24 or 26 is recommended for SQLite. Install the fork with `pi install npm:@pi-switch/pi-codex-app-server` after its first npm release. The unscoped npm name installs upstream.
 
 For a source checkout, install dependencies with Bun 1.4.3, run `bun run build`, then use `pi install /absolute/path/to/checkout`. The extension loads from TypeScript and its daemon uses that Pi installation's runtime modules. The tarball includes source, compiled entrypoints, migrations, protocol contracts, and documentation.
 
@@ -42,6 +42,8 @@ Standalone `pi-codex-app-server app-server` serves stdio, `daemon` serves WebSoc
 
 ## Configuration
 
+To limit the Remote picker, create `remote-models.json` in the app-server home and restart the bridge. Map exact IDs from `model/list` to short display names, for example `{"my-gateway/openai%2Fexample":"Example"}`. The bridge lists only configured, available models and keeps their original routing IDs. Without the file, the picker lists all available Pi chat models.
+
 Choosing a model in the Remote Control new-chat picker saves a default for new threads on that host. The bridge stores the model and reasoning preference in `remote-model.json` under its server home. Explicit thread selections take precedence. The picker leaves Pi CLI settings and running sessions unchanged. Clear the remote model preference to follow Pi's default again.
 
 | Variable | Default | Purpose |
@@ -80,3 +82,13 @@ For missing desktop chats, inspect adapter configuration and its `synchronized` 
 Update through Pi package management, rebuild local checkouts, then `/reload` idle Pi processes. An already running daemon contains previous compiled code; restart it only after active work completes.
 
 To remove, run `/codex-server stop`, then `pi remove npm:@pi-switch/pi-codex-app-server`, or remove the matching local source. Preserve the server home if project and archive metadata are still needed. Removal does not require deleting history. Stop the live Pi owner before explicitly deleting a session through Codex.
+
+## Remote history and reconnection
+
+This build targets Pi 1.10 and the experimental Codex 0.177.4 wire contract. The standalone bridge and Pi CLI can have different SDKs. Check the SDK installed in the bridge checkout as well as the CLI version.
+
+For long sessions, use `thread/resume` with `excludeTurns: true` and an initial summary page. Fetch older pages with `thread/turns/list`. Summaries include the first prompt and last assistant message, plus a short metadata page for follow-ups and searches. Continue a metadata cursor with the same thread and turn in `thread/metadata/list`. When a successful command is deferred by `thread/items/list`, fetch its full output by item ID with `thread/items/read`.
+
+Read marks belong to this host. Reusing a stale revision fails so that a second client cannot overwrite a newer mark. Re-read the thread before choosing to mark it again. The bridge keeps Pi JSONL as the source of conversation history. The pending composer queue lives in memory, so drain it before a daemon restart.
+
+Provider discovery is read-only. An unavailable historical model can fall back to the configured Remote selection for the next prompt. Explicit selections remain limited to the host catalog. The bridge exposes no Codex-managed account switching, realtime voice, or hosted approvals.

@@ -95,6 +95,7 @@ ajv.addFormat("uint", {
   type: "number",
   validate: integerBetween(0, Number.MAX_SAFE_INTEGER),
 });
+ajv.addFormat("uint8", { type: "number", validate: integerBetween(0, 255) });
 ajv.addFormat("uint16", {
   type: "number",
   validate: integerBetween(0, UINT_16_MAX),

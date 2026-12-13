@@ -29,6 +29,7 @@ import type { PiSessionRepository } from "../pi/session-repository.js";
 import { listPiSkills } from "../pi/skill-catalog.js";
 import type { PiThreadCatalog } from "../pi/thread-catalog.js";
 import { occurrences, timeline } from "../pi/thread-discovery.js";
+import { metadataPage, readSavedItems } from "../pi/thread-facts.js";
 import {
   pageThreadTurns,
   resumeThreadHistory,
@@ -42,6 +43,12 @@ import { registerHostOperations } from "./host-operations.js";
 import { registerNeutralCompatibilityResponses } from "./neutral-compatibility-responses.js";
 import { registerAttachments } from "./thread-attachments.js";
 import { ThreadQueue } from "./thread-queue.js";
+import {
+  localReadState,
+  updateReadState,
+  forgetReadState,
+} from "./thread-read-state.js";
+import { registerThreadSearch } from "./thread-search.js";
 
 const readModelProviderCapabilities =
   (): ModelProviderCapabilitiesReadResponse => ({
@@ -354,6 +361,9 @@ export class AppServer {
       params: Parameters<PiModelCatalog["list"]>[0],
       context: { readonly signal: AbortSignal }
     ) => this.#modelCatalog.list(params, context.signal);
+    connection.registerRequest("modelProvider/list", () =>
+      this.#modelCatalog.providers()
+    );
     connection.registerRequest("model/list", listModels);
     connection.registerRequest("config/batchWrite", (params, context) =>
       this.#modelCatalog.writePreferences(params, context.signal)
@@ -409,9 +419,15 @@ export class AppServer {
 
     const readAccount = (): GetAccountResponse => ({
       account: this.#modelRuntime.hasOpenAiAuthentication()
-        ? { email: null, planType: "unknown", type: "chatgpt" }
+        ? {
+            email: null,
+            planType: "unknown",
+            type: "chatgpt",
+            workspaceName: null,
+          }
         : null,
       requiresOpenaiAuth: false,
+      userId: null,
       workspaceRouting: null,
     });
     connection.registerRequest("account/read", readAccount);
@@ -437,19 +453,18 @@ export class AppServer {
         data: result.data.map((thread) =>
           this.#liveSessionManager.withRuntimeStatus(thread)
         ),
+        readStates: Object.fromEntries(
+          result.data.flatMap((t) => {
+            const state = localReadState(this.#database, t.id);
+            return state ? [[t.id, state]] : [];
+          })
+        ),
       };
     };
     connection.registerRequest("thread/list", listThreads);
-    connection.registerRequest("thread/search", async (params) => {
-      const page = await this.#threadCatalog.search(params);
-      return {
-        ...page,
-        data: page.data.map((hit) => ({
-          ...hit,
-          thread: this.#liveSessionManager.withRuntimeStatus(hit.thread),
-        })),
-      };
-    });
+    registerThreadSearch(connection, this.#threadCatalog, (thread) =>
+      this.#liveSessionManager.withRuntimeStatus(thread)
+    );
     connection.registerRequest("getConversationSummary", async (params) => {
       const id =
         "conversationId" in params
@@ -508,6 +523,7 @@ export class AppServer {
         );
       }
       return {
+        readState: pending ? null : localReadState(this.#database, thread.id),
         thread: params.includeTurns
           ? this.#liveSessionManager.withActiveTurn(thread)
           : this.#liveSessionManager.withRuntimeStatus({
@@ -517,6 +533,26 @@ export class AppServer {
       };
     };
     connection.registerRequest("thread/read", readThread);
+    connection.registerRequest(
+      "thread/readState/update",
+      async (params, context) => {
+        const { threadId, expectedRevision, operation } = params;
+        const current = await readThread({ threadId }, context);
+        if (!current.readState) {
+          throw new Error("Read state unavailable");
+        }
+        const readState = updateReadState(
+          this.#database,
+          threadId,
+          expectedRevision,
+          operation.type === "unread"
+        );
+        for (const peer of this.#clients) {
+          peer.notify("thread/readState/changed", { readState, threadId });
+        }
+        return { readState };
+      }
+    );
     // Track only this connection's external prompts. There is no Codex timeout
     // budget in Pi, so never claim that one was paused.
     const elicitations = new Map<string, number>();
@@ -648,6 +684,23 @@ export class AppServer {
       );
       return pageThreadTurns(thread, params);
     });
+    connection.registerRequest(
+      "thread/metadata/list",
+      async (params, context) => {
+        const { thread } = await readThread(
+          { includeTurns: true, threadId: params.threadId },
+          context
+        );
+        return metadataPage(thread.turns, params);
+      }
+    );
+    connection.registerRequest("thread/items/read", async (params, context) => {
+      const { thread } = await readThread(
+        { includeTurns: true, threadId: params.threadId },
+        context
+      );
+      return readSavedItems(thread, params.turnId, params.itemIds);
+    });
     connection.registerRequest("thread/items/list", async (params, context) => {
       const { thread } = await readThread(
         { includeTurns: true, threadId: params.threadId },
@@ -662,12 +715,28 @@ export class AppServer {
       const entries = thread.turns
         .filter((turn) => !params.turnId || turn.id === params.turnId)
         .flatMap((turn) =>
-          turn.items.map((item) => ({
-            completedAtMs: null,
-            item,
-            startedAtMs: null,
-            turnId: turn.id,
-          }))
+          turn.items.map((item) => {
+            const entry = {
+              completedAtMs: item.completedAtMs ?? null,
+              item,
+              startedAtMs: item.startedAtMs ?? null,
+              turnId: turn.id,
+            };
+            if (
+              params.turnId &&
+              params.deferOutput?.commandExecution &&
+              item.type === "commandExecution" &&
+              item.status === "completed" &&
+              item.aggregatedOutput
+            ) {
+              return {
+                ...entry,
+                item: { ...item, aggregatedOutput: null },
+                outputDeferred: true,
+              };
+            }
+            return entry;
+          })
         );
       // oxlint-disable anti-slop/no-runtime-typeof -- The official request schema has already validated this string-or-anchor union.
       const anchor =
@@ -698,6 +767,15 @@ export class AppServer {
         ...params,
         cwd,
       });
+      if (params.historyMode === "paginated") {
+        threadStartResponse.thread.historyMode = "paginated";
+        if (!threadStartResponse.thread.ephemeral) {
+          this.#database.setRemoteState(
+            `pi-history-mode:${threadStartResponse.thread.id}`,
+            "paginated"
+          );
+        }
+      }
       currentCwd = threadStartResponse.cwd;
       this.#newThreads.set(threadStartResponse.thread.id, threadStartResponse);
       this.#threadCatalog.publication?.retain(
@@ -736,7 +814,13 @@ export class AppServer {
       }
       const restored = await this.#sessionRepository.read(params.threadId);
       const sessionManager = restored?.manager;
-      const thread = await this.#threadCatalog.read(params.threadId, true);
+      const thread =
+        restored &&
+        (await this.#threadCatalog.read(
+          params.threadId,
+          !params.excludeTurns || !!params.initialTurnsPage,
+          restored
+        ));
       if (!(sessionManager && thread)) {
         throw new Error(`Thread not found: ${params.threadId}`);
       }
@@ -802,6 +886,7 @@ export class AppServer {
               cwd: resolveCwd(thread.cwd),
               disabledPluginIds: [],
               effort,
+              environments: null,
               model,
               modelProvider,
               multiAgentMode: "explicitRequestOnly",
@@ -956,14 +1041,7 @@ export class AppServer {
         { threadId: params.threadId },
         context
       );
-      let reviewThreadId = thread.id;
-      if (params.delivery === "detached") {
-        const review = await startThread(
-          { cwd: thread.cwd, model: thread.model },
-          context
-        );
-        reviewThreadId = review.thread.id;
-      }
+      const reviewThreadId = thread.id;
       const { turn } = await startTurn(
         {
           input: [
@@ -1028,7 +1106,9 @@ export class AppServer {
         }
         this.#liveSessionManager.unload(params.threadId);
         this.#newThreads.delete(params.threadId);
+        this.#database.deleteRemoteState(`pi-history-mode:${params.threadId}`);
         this.#queue.forget(params.threadId);
+        forgetReadState(this.#database, params.threadId);
         connection.notify("thread/deleted", { threadId: params.threadId });
         return {};
       } finally {
@@ -1067,7 +1147,12 @@ export class AppServer {
       return undefined;
     }
     await this.#threadCatalog.publication?.assertCanStart(pending.cwd);
-    return { ...pending, ...this.#liveSessionManager.executionSettings(id) };
+    const settings = this.#liveSessionManager.executionSettings(id);
+    return {
+      ...pending,
+      ...settings,
+      thread: { ...pending.thread, ...settings },
+    };
   }
 
   #trackPublication(connection: JsonRpcConnection, signal: AbortSignal): void {

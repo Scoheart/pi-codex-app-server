@@ -1,12 +1,12 @@
 {
-  "cliVersion": "0.162.1",
-  "commonSha256": "e25ebb90bf79be79def79ebf2dd704057577fa9806710fbea0ee240a909d0dc1",
+  "cliVersion": "0.177.4",
+  "commonSha256": "0723c3f69108b56c6b8ef2bf8b842754502c799de3ed9d0e1c4cd9f2de927392",
   "experimental": true,
-  "jsonSchemaSha256": "54b7d392c329454b417425da68f49deedfd66307f6a5c006343230108f2e4eb6",
-  "typescriptSha256": "2640f81e19947b0c9f5085c445204bc739fe869078f19f3ec97fdc0aab8b8ff3",
+  "jsonSchemaSha256": "737db13c2a5d6d5d113e0d0473ab863e75e0c1aa1604528b7d728828ed011119",
+  "typescriptSha256": "b4e7744ebf192942c7a79f1db49ba9963f31cd1e3159a76545daa5acdd96affc",
   "upstream": {
-    "commit": "092d3acd6bec3e3a14bdc7e7a2810ab628ab759d",
+    "commit": "50c90d2e9294930c2a5ee77eb106498f1e2a096e",
     "repository": "https://github.com/openai/codex",
-    "tag": "rust-v0.162.1"
+    "tag": "rust-v0.177.4"
   }
 }
