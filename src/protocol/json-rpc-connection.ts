@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { Logger } from "@logtape/logtape";
 import {
   JSONRPCClient,
@@ -7,14 +9,17 @@ import {
   JSONRPCServerAndClient,
 } from "json-rpc-2.0";
 import type { TypedJSONRPCServerAndClient } from "json-rpc-2.0";
+import { z } from "zod";
 
 import type { ServerNotification } from "../../vendor/openai-codex-app-server-protocol/typescript/ServerNotification.js";
+import type { ToolRequestUserInputParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ToolRequestUserInputParams.js";
 import type { MessageTransport } from "../transports/message-transport.js";
 import type {
   CodexClientMethods,
   CodexServerMethods,
 } from "./generated/codex-methods.js";
 import { CodexClientMethodNames } from "./generated/codex-methods.js";
+import type { JsonValue, JsonRpcLibraryMessage } from "./validation.js";
 import {
   ProtocolValidationError,
   addJsonRpcVersion,
@@ -27,7 +32,6 @@ import {
   validateClientResponse,
   validateServerResponse,
 } from "./validation.js";
-import type { JsonRpcLibraryMessage } from "./validation.js";
 
 export interface JsonRpcRequestContext {
   readonly clientId: string;
@@ -46,12 +50,30 @@ type ServerNotificationParams<Method extends ServerNotificationMethod> =
     ? Params
     : undefined;
 
+// ts-rs uses bigint for Rust i64. JSON-RPC carries safe integers, checked by
+// the generated response validator; native bigint cannot be serialized.
+type ConfigResponse = ReturnType<CodexClientMethods["config/read"]>;
+type WireField<T> = T extends bigint ? number : T;
+type ConfigFields<T> = { [K in keyof T]: WireField<T[K]> };
+type WireIntegers<T> = T extends bigint
+  ? number
+  : T extends object
+    ? { [K in keyof T]: WireIntegers<T[K]> }
+    : T;
+type ClientResult<M extends ClientMethod> = M extends "config/read"
+  ? Omit<ConfigResponse, "config"> & {
+      config: ConfigFields<ConfigResponse["config"]>;
+    }
+  : M extends
+        | "account/usage/read"
+        | "thread/increment_elicitation"
+        | "thread/decrement_elicitation"
+    ? WireIntegers<ReturnType<CodexClientMethods[M]>>
+    : ReturnType<CodexClientMethods[M]>;
 export type ClientRequestHandler<Method extends ClientMethod> = (
   params: Parameters<CodexClientMethods[Method]>[0],
   context: JsonRpcRequestContext
-) =>
-  | ReturnType<CodexClientMethods[Method]>
-  | PromiseLike<ReturnType<CodexClientMethods[Method]>>;
+) => ClientResult<Method> | PromiseLike<ClientResult<Method>>;
 
 export type ClientNotificationHandler = (
   context: JsonRpcRequestContext
@@ -81,6 +103,7 @@ export class JsonRpcConnection {
   readonly #logger: Logger;
   readonly #pendingClientRequests = new Map<string | number, ClientMethod>();
   readonly #requestStartedAt = new Map<string | number, number>();
+  readonly #questions = new Map<string, (answer?: string) => void>();
   readonly #pendingServerRequests = new Map<string | number, ServerMethod>();
   readonly #peer: CodexJsonRpcPeer;
   readonly #transport: MessageTransport;
@@ -131,7 +154,7 @@ export class JsonRpcConnection {
     method: Method,
     handler: ClientRequestHandler<Method>
   ): void {
-    this.#peer.addMethod(method, handler);
+    this.#peer.server.addMethod(method, handler);
   }
 
   registerCompatibilityFallbacks(): void {
@@ -179,6 +202,68 @@ export class JsonRpcConnection {
     this.#peer.notify(method, params, this.#context);
   }
 
+  async requestUserInput(
+    params: ToolRequestUserInputParams,
+    signal: AbortSignal
+  ): Promise<string | undefined> {
+    if (this.signal.aborted || signal.aborted) {
+      return;
+    }
+    const id = `pi-dialog-${randomUUID()}`;
+    const completion = Promise.withResolvers<string | undefined>();
+    const stop = () => completion.resolve();
+    const combined = AbortSignal.any([signal, this.signal]);
+    this.#questions.set(id, completion.resolve);
+    combined.addEventListener("abort", stop, { once: true });
+    try {
+      const message = parseCodexWireMessage(
+        JSON.stringify({ id, method: "item/tool/requestUserInput", params })
+      );
+      await this.#sendPayload(addJsonRpcVersion(message));
+      return await completion.promise;
+    } catch {
+      return undefined;
+    } finally {
+      this.#questions.delete(id);
+      this.#pendingServerRequests.delete(id);
+      combined.removeEventListener("abort", stop);
+      if (!this.signal.aborted) {
+        this.notify("serverRequest/resolved", {
+          requestId: id,
+          threadId: params.threadId,
+        });
+      }
+    }
+  }
+
+  #answerDialog(
+    id: string,
+    method: ServerMethod | undefined,
+    result: JsonValue | undefined
+  ): boolean {
+    const answer = this.#questions.get(id);
+    if (!answer) {
+      return false;
+    }
+    try {
+      if (method && result !== undefined) {
+        validateServerResponse(method, result);
+        const parsed = z
+          .object({
+            answers: z.object({
+              pi: z.object({ answers: z.array(z.string()) }),
+            }),
+          })
+          .safeParse(result);
+        answer(parsed.data?.answers.pi.answers[0]);
+      } else {
+        answer();
+      }
+    } catch {
+      answer();
+    }
+    return true;
+  }
   async #receive(text: string): Promise<void> {
     let message;
     try {
@@ -233,6 +318,9 @@ export class JsonRpcConnection {
         }
       } else {
         const method = this.#pendingServerRequests.get(message.id);
+        if (this.#answerDialog(String(message.id), method, message.result)) {
+          return;
+        }
         if (method && message.result !== undefined) {
           validateServerResponse(method, message.result);
         }
@@ -265,7 +353,9 @@ export class JsonRpcConnection {
     );
     if (
       message.method === "command/exec" ||
-      message.method === "command/exec/write"
+      message.method === "command/exec/write" ||
+      message.method === "process/writeStdin" ||
+      message.method === "fuzzyFileSearch"
     ) {
       // Process exit and backpressured stdin must not block control or disconnect handling.
       this.#deferredRequests.add(response);
@@ -340,7 +430,6 @@ export class JsonRpcConnection {
             ? null
             : Math.round(performance.now() - startedAt),
         errorCode: message.error?.code ?? null,
-        errorMessage: message.error?.message ?? null,
         method,
         requestId: message.id,
       });

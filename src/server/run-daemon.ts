@@ -67,6 +67,7 @@ const runLockedDaemon = async (config: AppServerConfig): Promise<void> => {
   const remoteControlRelay = new RemoteControlRelay({
     config,
     logger: appServerLogger,
+    onStatus: (status, id) => appServer.relayStatus(status, id),
     server: appServer,
   });
   const remoteControlTask = remoteControlRelay.run();

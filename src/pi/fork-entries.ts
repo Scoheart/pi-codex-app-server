@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { projectPiConversation } from "./conversation-projector.js";
+import { readTurnReceipts } from "./turn-receipt.js";
 
 export const selectForkEntries = (
   source: SessionManager,
@@ -25,10 +26,16 @@ export const selectForkEntries = (
     throw new Error(`Cannot fork at unfinished or unknown turn: ${boundary}`);
   }
   const cutoff = beforeTurnId ? boundary : turns[index + 1]?.id;
-  return cutoff
-    ? entries.slice(
-        0,
-        entries.findIndex((entry) => entry.id === cutoff)
-      )
-    : entries;
+  if (!cutoff) {
+    return entries;
+  }
+  // Remote turn IDs come from receipts, not necessarily the user JSONL entry.
+  const receipts = readTurnReceipts(entries);
+  const offset = entries.findIndex(
+    (entry) => (receipts.get(entry.id)?.turnId ?? entry.id) === cutoff
+  );
+  if (offset === -1) {
+    throw new Error("Missing Pi history boundary");
+  }
+  return entries.slice(0, offset);
 };

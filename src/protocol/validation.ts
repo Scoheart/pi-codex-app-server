@@ -150,6 +150,33 @@ clientRequestValidators.set("getAuthStatus", {
     type: "object",
   }),
 });
+// Legacy calls are present in generated ClientRequest.ts but omitted by
+// Schemars. Require precisely one summary selector or the Git cwd.
+for (const [method, keys] of [
+  ["getConversationSummary", ["rolloutPath", "conversationId"]],
+  ["gitDiffToRemote", ["cwd"]],
+] as const) {
+  const schema = {
+    properties: {
+      id: { anyOf: [{ type: "string" }, { type: "integer" }] },
+      method: { const: method },
+      params: {
+        oneOf: keys.map((key) => ({
+          additionalProperties: false,
+          properties: { [key]: { minLength: 1, type: "string" } },
+          required: [key],
+          type: "object",
+        })),
+      },
+    },
+    required: ["id", "method", "params"],
+    type: "object",
+  };
+  clientRequestValidators.set(method, {
+    parameterless: false,
+    validate: ajv.compile<ClientRequest>(schema),
+  });
+}
 const validateClientNotification = ajv.compile<ClientNotification>(
   clientNotificationSchema
 );

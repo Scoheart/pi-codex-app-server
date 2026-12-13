@@ -37,12 +37,27 @@ const messageTextSchema = z.union([
     ),
 ]);
 
+export interface CatalogSession extends SessionInfo {
+  readonly modelProvider?: string;
+  readonly modelKey?: string;
+  readonly effort?: string;
+}
+
 const summarizeMessages = (entries: readonly FileEntry[]) => {
+  let modelProvider: string | undefined;
+  let modelKey: string | undefined;
+  let effort: string | undefined;
   let activity = 0;
   let messageCount = 0;
   let firstMessage = "";
   const messages: string[] = [];
   for (const entry of entries) {
+    if (entry.type === "model_change") {
+      modelProvider = entry.provider;
+      modelKey = `${encodeURIComponent(entry.provider)}/${encodeURIComponent(entry.modelId)}`;
+    } else if (entry.type === "thinking_level_change") {
+      effort = entry.thinkingLevel;
+    }
     if (entry.type !== "message") {
       continue;
     }
@@ -50,6 +65,10 @@ const summarizeMessages = (entries: readonly FileEntry[]) => {
     const { message } = entry;
     if (message.role !== "user" && message.role !== "assistant") {
       continue;
+    }
+    if (message.role === "assistant" && message.provider && message.model) {
+      modelProvider = message.provider;
+      modelKey = `${encodeURIComponent(message.provider)}/${encodeURIComponent(message.model)}`;
     }
     const parsedTimestamp = z.number().safeParse(message.timestamp);
     const timestamp = parsedTimestamp.success
@@ -69,8 +88,11 @@ const summarizeMessages = (entries: readonly FileEntry[]) => {
   return {
     activity,
     allMessagesText: messages.join(" "),
+    effort,
     firstMessage: firstMessage || "(no messages)",
     messageCount,
+    modelKey,
+    modelProvider,
   };
 };
 
@@ -91,6 +113,10 @@ export class PiSessionRepository {
     this.#database = database;
     this.#sessionDir = sessionDir;
     this.projects = new PiProjectCatalog(database);
+  }
+
+  cachedList(): readonly CatalogSession[] {
+    return [...this.#summaries.values()].map(({ info }) => info);
   }
 
   list(): Promise<readonly SessionInfo[]> {
@@ -166,7 +192,13 @@ export class PiSessionRepository {
                 this.#summaries.delete(file);
                 return;
               }
-              const { activity, ...summary } = summarizeMessages(entries);
+              const { activity, ...summary } = summarizeMessages(
+                SessionManager.inMemory(
+                  header.cwd,
+                  undefined,
+                  entries
+                ).getBranch()
+              );
               const created = new Date(header.timestamp);
               cached = {
                 fingerprint,
@@ -250,13 +282,18 @@ export class PiSessionRepository {
     this.#database.upsertThreads(updates);
   }
 
-  async load(threadId: string): Promise<SessionManager | undefined> {
+  async load(
+    threadId: string,
+    cwd?: string
+  ): Promise<SessionManager | undefined> {
     let thread = this.#database.getThread(threadId);
     if (!thread) {
       await this.list();
       thread = this.#database.getThread(threadId);
     }
-    return thread ? SessionManager.open(thread.sessionFile) : undefined;
+    return thread
+      ? SessionManager.open(thread.sessionFile, undefined, cwd)
+      : undefined;
   }
 
   async read(threadId: string): Promise<
@@ -303,7 +340,7 @@ export class PiSessionRepository {
       return undefined;
     }
     const created = new Date(header.timestamp);
-    const { activity, ...summary } = summarizeMessages(manager.getEntries());
+    const { activity, ...summary } = summarizeMessages(manager.getBranch());
     if (activity > 0) {
       modified = new Date(
         Math.max(
@@ -346,10 +383,11 @@ export class PiSessionRepository {
     source: SessionManager,
     entries: readonly SessionEntry[],
     cwd: string,
-    sessionDir?: string
+    sessionDir?: string,
+    parentSession?: string
   ): Promise<string> {
     const manager = SessionManager.create(cwd, sessionDir, {
-      parentSession: source.getSessionFile(),
+      parentSession: parentSession ?? source.getSessionFile(),
     });
     const file = manager.getSessionFile();
     const header = manager.getHeader();

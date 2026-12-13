@@ -6,11 +6,18 @@ import { z } from "zod";
 import type { Thread } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Thread.js";
 import type { ThreadListParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadListParams.js";
 import type { ThreadListResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadListResponse.js";
+import type { ThreadSearchParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSearchParams.js";
 import type { MetadataDatabase } from "../storage/metadata-database.js";
 import type { ThreadMetadata } from "../storage/metadata-records.js";
 import { projectPiConversation } from "./conversation-projector.js";
+import { paginateHistory } from "./history-pagination.js";
+import { readRemoteMetadata } from "./remote-metadata.js";
 import type { PiSessionPublication } from "./session-publication.js";
-import type { PiSessionRepository } from "./session-repository.js";
+import type {
+  CatalogSession,
+  PiSessionRepository,
+} from "./session-repository.js";
+import { matchSnippet, searchQuery, searchScope } from "./thread-discovery.js";
 import { PiThreadSections } from "./thread-sections.js";
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -45,9 +52,9 @@ const sortTimestamp = (
 };
 
 const projectThread = (
-  session: SessionInfo,
+  session: CatalogSession,
   metadata?: ThreadMetadata,
-  modelProvider = "pi"
+  modelProvider = session.modelProvider ?? "pi"
 ): Thread => {
   const createdAt = epochSeconds(session.created);
   const updatedAt = epochSeconds(session.modified);
@@ -66,7 +73,7 @@ const projectThread = (
     gitInfo: null,
     historyMode: "legacy",
     id: session.id,
-    model: null,
+    model: session.modelKey ?? null,
     modelProvider,
     name: session.name ?? null,
     originator: null,
@@ -74,7 +81,7 @@ const projectThread = (
     path: session.path,
     preview: session.firstMessage,
     projectId: metadata?.projectId ?? null,
-    reasoningEffort: null,
+    reasoningEffort: session.effort ?? null,
     recencyAt: updatedAt,
     section: null,
     sectionEnteredAt: null,
@@ -85,6 +92,24 @@ const projectThread = (
     turns: [],
     updatedAt,
   };
+};
+
+const acceptsPi = (params: ThreadListParams): boolean => {
+  if (params.originators?.length) {
+    throw new Error("Originator filters require hosted threads");
+  }
+  if (params.parentThreadId && params.ancestorThreadId) {
+    throw new Error("Conflicting thread ancestry filters");
+  }
+  if (params.parentThreadId || params.ancestorThreadId) {
+    return false;
+  }
+  return (
+    !params.sourceKinds?.length ||
+    params.sourceKinds.some((kind) =>
+      ["appServer", "cli", "unknown"].includes(kind)
+    )
+  );
 };
 
 export class PiThreadCatalog {
@@ -104,15 +129,67 @@ export class PiThreadCatalog {
     this.publication = options.publication;
   }
 
-  async list(params: ThreadListParams): Promise<ThreadListResponse> {
+  async publishedId(file: string) {
+    const sessions = await this.published();
+    return sessions.find((session) => session.path === file)?.id;
+  }
+  async published(): Promise<readonly CatalogSession[]> {
     const all = await this.#sessionRepository.list();
-    const sessions = this.publication
+    return this.publication ? await this.publication.select(all) : all;
+  }
+
+  async search(params: ThreadSearchParams) {
+    const query = searchQuery(params.searchTerm);
+    const sessions = acceptsPi(params) ? await this.published() : [];
+    const matches = sessions.flatMap((session) => {
+      if (
+        (this.#database.getThread(session.id)?.archived ?? false) !==
+        (params.archived === true)
+      ) {
+        return [];
+      }
+      const hit =
+        matchSnippet(session.name ?? "", query) ??
+        matchSnippet(session.allMessagesText, query);
+      return hit
+        ? [{ snippet: hit.snippet, thread: this.describe(session) }]
+        : [];
+    });
+    const sorted = orderBy(
+      matches,
+      [
+        (entry) => sortTimestamp(entry.thread, params.sortKey ?? "created_at"),
+        (entry) => entry.thread.id,
+      ],
+      ["asc", "asc"]
+    );
+    return paginateHistory(sorted, {
+      cursor: params.cursor,
+      direction: params.sortDirection ?? "desc",
+      key: (entry) => entry.thread.id,
+      limit: params.limit,
+      scope: `search:${searchScope(JSON.stringify([query, params.archived ?? false, params.sortKey, params.sourceKinds]))}`,
+    });
+  }
+
+  async list(params: ThreadListParams): Promise<ThreadListResponse> {
+    const all = params.useStateDbOnly
+      ? this.#sessionRepository.cachedList()
+      : await this.#sessionRepository.list();
+    const sessions: readonly CatalogSession[] = this.publication
       ? await this.publication.select(all)
       : all;
     const requestedCwds = requestedWorkingDirectories(params.cwd);
     const requestedArchived = params.archived === true;
     const normalizedSearch = params.searchTerm?.trim().toLocaleLowerCase();
+    const allowed = acceptsPi(params);
     const threads = sessions
+      .filter(
+        (session) =>
+          allowed &&
+          (!params.modelProviders?.length ||
+            params.modelProviders.includes(session.modelProvider ?? "pi"))
+      )
       .filter((session) => {
         const metadata = this.#database.getThread(session.id);
         const archived = metadata?.archived ?? false;
@@ -138,15 +215,7 @@ export class PiThreadCatalog {
           projectMatches
         );
       })
-      .map((session) => {
-        const { position: _position, ...section } = this.sections.get(
-          session.id
-        );
-        return {
-          ...projectThread(session, this.#database.getThread(session.id)),
-          ...section,
-        };
-      });
+      .map((session) => this.describe(session));
     const direction = params.sortDirection ?? "desc";
     const sorted = orderBy(
       threads,
@@ -177,9 +246,14 @@ export class PiThreadCatalog {
   }
 
   describe(session: SessionInfo): Thread {
-    const { position: _position, ...section } = this.sections.get(session.id);
+    const {
+      position: _position,
+      sortPosition: _sortPosition,
+      ...section
+    } = this.sections.get(session.id);
     return {
       ...projectThread(session, this.#database.getThread(session.id)),
+      ...readRemoteMetadata(this.#database, session.id),
       ...section,
     };
   }
@@ -208,8 +282,16 @@ export class PiThreadCatalog {
       this.#database.getThread(threadId),
       sessionContext?.model?.provider
     );
-    const { position: _position, ...section } = this.sections.get(threadId);
-    Object.assign(thread, section);
+    const {
+      position: _position,
+      sortPosition: _sortPosition,
+      ...section
+    } = this.sections.get(threadId);
+    Object.assign(
+      thread,
+      section,
+      readRemoteMetadata(this.#database, threadId)
+    );
     thread.model = sessionContext?.model
       ? `${encodeURIComponent(sessionContext.model.provider)}/${encodeURIComponent(sessionContext.model.modelId)}`
       : null;

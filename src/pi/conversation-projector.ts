@@ -2,28 +2,31 @@ import type {
   SessionEntry,
   SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
-import { z } from "zod";
 
-import type { ThreadItem } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadItem.js";
 import type { Turn } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Turn.js";
 import type { UserInput } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/UserInput.js";
+import {
+  completeToolItem,
+  createToolItem,
+  commandOutput,
+  interruptToolItem,
+  toolArguments,
+  toolResult,
+} from "./tool-item.js";
+import type { ToolItem } from "./tool-item.js";
+import { messagePhase } from "./turn-progress.js";
 import { readTurnReceipts } from "./turn-receipt.js";
 import type { UserReceipt } from "./turn-receipt.js";
 
-const jsonValueSchema = z.json();
 type PiMessage = SessionMessageEntry["message"];
 type PiUserMessage = Extract<PiMessage, { readonly role: "user" }>;
 type PiAssistantMessage = Extract<PiMessage, { readonly role: "assistant" }>;
 type PiToolResultMessage = Extract<PiMessage, { readonly role: "toolResult" }>;
 type PiBashMessage = Extract<PiMessage, { readonly role: "bashExecution" }>;
 type PiCustomMessage = Extract<PiMessage, { readonly role: "custom" }>;
-type DynamicToolItem = Extract<
-  ThreadItem,
-  { readonly type: "dynamicToolCall" }
->;
 
 interface MutableTurnState {
-  readonly toolCalls: Map<string, DynamicToolItem>;
+  readonly toolCalls: Map<string, ToolItem>;
   readonly turn: Turn;
 }
 
@@ -53,18 +56,6 @@ const customMessageText = (message: PiCustomMessage): string =>
         .join("\n")
     : message.content;
 
-const toolResultContent = (
-  message: PiToolResultMessage
-): DynamicToolItem["contentItems"] =>
-  message.content.map((content) =>
-    content.type === "text"
-      ? { text: content.text, type: "inputText" }
-      : {
-          imageUrl: `data:${content.mimeType};base64,${content.data}`,
-          type: "inputImage",
-        }
-  );
-
 const createTurn = (entry: SessionEntry): MutableTurnState => {
   const startedAt = timestampSeconds(entry.timestamp);
   return {
@@ -86,7 +77,8 @@ const createTurn = (entry: SessionEntry): MutableTurnState => {
 const appendAssistantMessage = (
   state: MutableTurnState,
   entry: SessionMessageEntry,
-  message: PiAssistantMessage
+  message: PiAssistantMessage,
+  cwd: string
 ): void => {
   for (const [index, content] of message.content.entries()) {
     const id = `${entry.id}:${index}`;
@@ -95,7 +87,7 @@ const appendAssistantMessage = (
         delivery: null,
         id,
         memoryCitation: null,
-        phase: null,
+        phase: messagePhase(message),
         questions: null,
         text: content.text,
         type: "agentMessage",
@@ -108,17 +100,12 @@ const appendAssistantMessage = (
         type: "reasoning",
       });
     } else {
-      const item: DynamicToolItem = {
-        arguments: jsonValueSchema.parse(content.arguments),
-        contentItems: null,
-        durationMs: null,
-        id: content.id,
-        namespace: null,
-        status: "inProgress",
-        success: null,
-        tool: content.name,
-        type: "dynamicToolCall",
-      };
+      const item = createToolItem(
+        content.id,
+        content.name,
+        toolArguments.safeParse(content.arguments).data ?? null,
+        cwd
+      );
       state.toolCalls.set(content.id, item);
       state.turn.items.push(item);
     }
@@ -141,26 +128,22 @@ const appendAssistantMessage = (
 
 const appendToolResult = (
   state: MutableTurnState,
-  message: PiToolResultMessage
+  message: PiToolResultMessage,
+  cwd: string
 ): void => {
   const existing = state.toolCalls.get(message.toolCallId);
-  if (existing) {
-    existing.contentItems = toolResultContent(message);
-    existing.status = message.isError ? "failed" : "completed";
-    existing.success = !message.isError;
-    return;
+  const item =
+    existing ?? createToolItem(message.toolCallId, message.toolName, null, cwd);
+  completeToolItem(
+    item,
+    toolResult.parse(message),
+    message.isError,
+    message.durationMs,
+    message.toolName
+  );
+  if (!existing) {
+    state.turn.items.push(item);
   }
-  state.turn.items.push({
-    arguments: null,
-    contentItems: toolResultContent(message),
-    durationMs: null,
-    id: message.toolCallId,
-    namespace: null,
-    status: message.isError ? "failed" : "completed",
-    success: !message.isError,
-    tool: message.toolName,
-    type: "dynamicToolCall",
-  });
 };
 
 const appendBashMessage = (
@@ -170,8 +153,8 @@ const appendBashMessage = (
   cwd: string
 ): void => {
   state.turn.items.push({
-    aggregatedOutput: message.output,
-    command: message.command,
+    aggregatedOutput: commandOutput(toolResult.parse(message.output)),
+    command: commandOutput(toolResult.parse(message.command)),
     commandActions: [],
     cwd,
     durationMs: null,
@@ -185,6 +168,7 @@ const appendBashMessage = (
       message.cancelled || message.exitCode !== 0 ? "failed" : "completed",
     type: "commandExecution",
   });
+  state.turn.status = message.cancelled ? "interrupted" : "completed";
 };
 
 const appendMessage = (
@@ -208,11 +192,11 @@ const appendMessage = (
       return;
     }
     case "assistant": {
-      appendAssistantMessage(state, entry, message);
+      appendAssistantMessage(state, entry, message, cwd);
       return;
     }
     case "toolResult": {
-      appendToolResult(state, message);
+      appendToolResult(state, message, cwd);
       return;
     }
     case "bashExecution": {
@@ -269,6 +253,23 @@ const isSystemEntry = (entry: SessionEntry): boolean => {
   return role === "system";
 };
 
+const closeSnapshot = (state: MutableTurnState): Turn => {
+  // A persisted snapshot is not evidence of a running agent. The live manager
+  // overlays the active turn, including any genuinely in-progress tools.
+  for (const tool of state.toolCalls.values()) {
+    if ("status" in tool && tool.status === "inProgress") {
+      interruptToolItem(tool);
+    }
+  }
+  if (state.turn.status === "inProgress") {
+    state.turn.status = "interrupted";
+  }
+  return state.turn;
+};
+
+const startsNewTurn = (entry: SessionEntry) =>
+  entry.type === "message" &&
+  (entry.message.role === "user" || entry.message.role === "bashExecution");
 export const projectPiConversation = (
   entries: readonly SessionEntry[],
   cwd: string
@@ -287,12 +288,11 @@ export const projectPiConversation = (
     if (!renderableEntry) {
       continue;
     }
-    const startsTurn =
-      entry.type === "message" && entry.message.role === "user";
+    const startsTurn = startsNewTurn(entry);
     const receipt = receipts.get(entry.id);
     if (startsTurn && state && state.turn.id !== receipt?.turnId) {
       if (state.turn.items.length > 0) {
-        turns.push(state.turn);
+        turns.push(closeSnapshot(state));
       }
       state = undefined;
     }
@@ -322,12 +322,7 @@ export const projectPiConversation = (
     completeTurnTiming(state, entry);
   }
   if (state && state.turn.items.length > 0) {
-    turns.push(state.turn);
+    turns.push(closeSnapshot(state));
   }
-  // A persisted snapshot is not evidence of a running agent. The live manager
-  // overlays its actual active turn with the current runtime ID.
-  return turns.map((turn) => ({
-    ...turn,
-    status: turn.status === "inProgress" ? "interrupted" : turn.status,
-  }));
+  return turns;
 };

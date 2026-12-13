@@ -11,6 +11,7 @@ const appServerEnvironmentSchema = z.object({
   PI_CODEX_APP_SERVER_HOME: z.string().trim().min(1).optional(),
   PI_CODEX_APP_SERVER_HOST_NAME: z.string().trim().min(1).optional(),
   PI_CODEX_APP_SERVER_LISTEN: z.string().trim().min(1).optional(),
+  PI_CODEX_APP_SERVER_WORKSPACE_ROOT: z.string().trim().min(1).optional(),
   PI_CODEX_REMOTE_BASE_URL: z.url().optional(),
   PI_CODEX_REMOTE_CONTROL: z.enum(["0", "1"]).optional(),
 });
@@ -34,6 +35,7 @@ export interface AppServerConfig {
   readonly listenUrl: URL;
   readonly paths: AppServerPaths;
   readonly piAgentDir: string;
+  readonly workspaceRoot?: string;
   readonly remoteControl: {
     readonly baseUrl: URL;
     readonly enabled: boolean;
@@ -68,6 +70,9 @@ export const loadConfig = (): AppServerConfig => {
       ),
       enabled: environment.PI_CODEX_REMOTE_CONTROL !== "0",
     },
+    workspaceRoot: environment.PI_CODEX_APP_SERVER_WORKSPACE_ROOT
+      ? path.resolve(environment.PI_CODEX_APP_SERVER_WORKSPACE_ROOT)
+      : undefined,
   };
 };
 

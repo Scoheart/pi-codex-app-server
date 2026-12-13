@@ -20,6 +20,8 @@ Mobile steering supports the `thread/settings/update` request sent before `turn/
 
 When upgrading an existing checkout, rebuild it and update both the daemon and TUI extension: while idle, run `/codex-server stop`, `/reload`, then `/codex-server start` in Pi. Keep the existing server home to preserve pairing. Settings updates follow the current session publication policy; sessions disabled by global or local export settings cannot be updated through Remote.
 
+Live turns and reopened Pi history use Codex command items for shell, text reads, directory listings and searches. Shell output updates are incremental. File changes show the path and Pi's unified patch when available; `write` does not record a previous version. Image reads and extension tools keep their dynamic results. Named Pi subagents have display labels, not synthetic Codex child threads. Clients control grouping and rendering.
+
 `thread/backgroundTerminals/list` returns an empty list because Pi does not expose a Codex detached-terminal registry. Pi bash calls remain live turn tools; standalone `command/exec` processes are scoped to their connection.
 
 The documentation below retains the AdamsGH fork's background and distribution details. Commands installing `npm:@pi-switch/pi-codex-app-server` install that fork, rather than this source fork.

@@ -15,7 +15,8 @@ import type { SkillsListResponse } from "../../vendor/openai-codex-app-server-pr
 export const listPiSkills = async (
   agentDir: string,
   params: SkillsListParams,
-  defaultCwd: string
+  defaultCwd: string,
+  extraRoots: readonly string[] = []
 ): Promise<SkillsListResponse> => {
   const cwds = [
     ...new Set(
@@ -50,7 +51,10 @@ export const listPiSkills = async (
           agentDir,
           cwd,
           includeDefaults: false,
-          skillPaths: enabled.map((resource) => resource.path),
+          skillPaths: [
+            ...enabled.map((resource) => resource.path),
+            ...extraRoots,
+          ],
         });
         return {
           cwd,

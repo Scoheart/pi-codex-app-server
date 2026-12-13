@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -117,6 +117,46 @@ const requestModels = async (
     .flatMap(({ data }) => data.result.data);
 };
 
+const editPreference = (keyPath: string, value: string | null) => ({
+  keyPath,
+  mergeStrategy: "replace",
+  value,
+});
+
+const settingsExchange = async (
+  server: AppServer,
+  requests: readonly { method: string; params: object }[]
+) => {
+  const messages = new Map<number, unknown>();
+  const connection = new JsonRpcConnection({
+    clientId: "mobile-picker",
+    logger: appServerLogger,
+    transport: {
+      close: () => {},
+      async *read() {
+        yield '{"id":0,"method":"initialize","params":{"clientInfo":{"name":"picker","version":"1"}}}';
+        yield '{"method":"initialized"}';
+        for (const [index, request] of requests.entries()) {
+          yield JSON.stringify({ id: index + 1, ...request });
+        }
+      },
+      send(message) {
+        const parsed = z
+          .object({ id: z.number() })
+          .passthrough()
+          .safeParse(JSON.parse(message));
+        if (parsed.success) {
+          messages.set(parsed.data.id, parsed.data);
+        }
+        return Promise.resolve();
+      },
+    },
+  });
+  server.register(connection);
+  await connection.run();
+  return requests.map((_, index) => messages.get(index + 1));
+};
+
 const requestModelIds = async (
   appServer: AppServer,
   clientId: string
@@ -215,6 +255,132 @@ describe("model/list", () => {
       );
     } finally {
       appServer.close();
+    }
+  });
+
+  it("saves the remote picker across reconnection and daemon restart without changing the Pi CLI", async () => {
+    const config = await createTestConfig();
+    vi.stubEnv("PI_CODING_AGENT_DIR", config.piAgentDir);
+    const settingsFile = path.join(config.piAgentDir, "settings.json");
+    const settings = JSON.stringify({
+      defaultModel: "configured-model",
+      defaultProvider: CONFIGURED_PROVIDER,
+    });
+    await writeFile(settingsFile, settings);
+    const original = modelConfiguration.providers[CONFIGURED_PROVIDER];
+    await writeFile(
+      path.join(config.piAgentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          [CONFIGURED_PROVIDER]: {
+            ...original,
+            models: [
+              ...original.models,
+              { id: "native/second", reasoning: true },
+            ],
+          },
+        },
+      })
+    );
+    const selected = `${CONFIGURED_PROVIDER}/native%2Fsecond`;
+    const read = { method: "config/read", params: {} };
+    const change = {
+      method: "config/batchWrite",
+      params: {
+        edits: [
+          editPreference("model", selected),
+          editPreference("model_reasoning_effort", "high"),
+          editPreference("service_tier", null),
+        ],
+        reloadUserConfig: true,
+      },
+    };
+    let server = await createAppServer(config);
+    try {
+      const [response, after] = await settingsExchange(server, [change, read]);
+      expect(response).toMatchObject({
+        result: {
+          filePath: expect.any(String),
+          overriddenMetadata: null,
+          status: "ok",
+          version: expect.any(String),
+        },
+      });
+      expect(after).toMatchObject({
+        result: {
+          config: {
+            model: selected,
+            model_provider: CONFIGURED_PROVIDER,
+            model_reasoning_effort: "high",
+          },
+        },
+      });
+      await expect(
+        requestModels(server, "reconnected")
+      ).resolves.toContainEqual(
+        expect.objectContaining({ id: selected, isDefault: true })
+      );
+      server.close();
+      server = await createAppServer(config);
+      const [restored, started, switched] = await settingsExchange(server, [
+        read,
+        {
+          method: "thread/start",
+          params: { cwd: config.piAgentDir, ephemeral: true },
+        },
+        {
+          method: "config/value/write",
+          params: editPreference(
+            "model",
+            `${CONFIGURED_PROVIDER}/configured-model`
+          ),
+        },
+      ]);
+      expect([restored, started, switched]).toMatchObject([
+        { result: { config: { model: selected } } },
+        { result: { model: selected, reasoningEffort: "high" } },
+        { result: { status: "ok" } },
+      ]);
+      await expect(readFile(settingsFile, "utf-8")).resolves.toBe(settings);
+    } finally {
+      server.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("rejects unsupported edits, paths and stale writes without changing any model preference", async () => {
+    const config = await createTestConfig();
+    const server = await createAppServer(config);
+    const model = `${CONFIGURED_PROVIDER}/configured-model`;
+    const edit = { keyPath: "model", mergeStrategy: "upsert", value: model };
+    const write = (params: {
+      edits?: (typeof edit)[];
+      filePath?: string;
+      expectedVersion?: string;
+    }) => ({
+      method: "config/batchWrite",
+      params: { edits: [edit], ...params },
+    });
+    try {
+      const [invalid, wrongPath, unavailable, stale, valid] =
+        await settingsExchange(server, [
+          write({
+            edits: [
+              edit,
+              { ...edit, keyPath: "approval_policy", value: "never" },
+            ],
+          }),
+          write({ filePath: path.join(config.piAgentDir, "settings.json") }),
+          write({ edits: [{ ...edit, value: "unavailable/missing" }] }),
+          write({ expectedVersion: "stale" }),
+          write({}),
+        ]);
+      for (const result of [invalid, wrongPath, unavailable, stale]) {
+        expect(result).toHaveProperty("error");
+      }
+      expect(valid).toMatchObject({ result: { status: "ok" } });
+    } finally {
+      server.close();
     }
   });
 

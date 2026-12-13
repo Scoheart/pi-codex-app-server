@@ -300,6 +300,45 @@ describe("Pi live turn lifecycle", () => {
     }
   );
 
+  it("preserves model and effort when forwarding summary hints to a running v3 TUI", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "pi-settings-owner-"));
+    const f = fixture(home);
+    const handle = vi.fn<
+      ConstructorParameters<typeof SessionOwnerHost>[0]["handle"]
+    >(() => Promise.resolve({}));
+    const host = new SessionOwnerHost({
+      handle,
+      home,
+      snapshot: () => ({ historyTurnCount: 0, turn: emptyTurn() }),
+      threadId: "thread",
+    });
+    try {
+      await host.start();
+      await f.manager.updateSettings({
+        effort: "high",
+        model: "openai/o3",
+        summary: "detailed",
+        threadId: "thread",
+      });
+      expect(handle).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: "thread/settings/update",
+          params: {
+            effort: "high",
+            model: "openai/o3",
+            summary: null,
+            threadId: "thread",
+          },
+        })
+      );
+      expect(mocks.createSession).not.toHaveBeenCalled();
+    } finally {
+      f.manager.close();
+      await host.stop();
+      await rm(home, { force: true, recursive: true });
+    }
+  });
+
   it("delegates to the TUI owner without creating a second SDK runtime", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "pi-owner-manager-"));
     const f = fixture(home);
@@ -531,6 +570,7 @@ describe("Pi live turn lifecycle", () => {
               approvalPolicy: "never",
               effort: "off",
               model: "test/test",
+              summary: "detailed",
               threadId,
             },
           });
@@ -544,6 +584,26 @@ describe("Pi live turn lifecycle", () => {
             notification?.method === "turn/started"
               ? notification.params.turn.id
               : undefined;
+          yield JSON.stringify({
+            id: 10,
+            method: "turn/settings/update",
+            params: { summary: "none", threadId, turnId },
+          });
+          yield JSON.stringify({
+            id: 11,
+            method: "thread/settings/update",
+            params: { summary: "invalid", threadId },
+          });
+          yield JSON.stringify({
+            id: 12,
+            method: "turn/settings/update",
+            params: {
+              model: "test/other",
+              summary: "concise",
+              threadId,
+              turnId,
+            },
+          });
           yield JSON.stringify({
             id: 8,
             method: "turn/steer",
@@ -592,6 +652,18 @@ describe("Pi live turn lifecycle", () => {
       id: 9,
       result: { data: [], nextCursor: null },
     });
+    expect(output).toStrictEqual(
+      expect.arrayContaining([
+        { id: 10, result: { status: "applied" } },
+        { error: expect.objectContaining({ code: -32_602 }), id: 11 },
+        {
+          error: expect.objectContaining({
+            message: expect.stringContaining("freezes running turn settings"),
+          }),
+          id: 12,
+        },
+      ])
+    );
     expect(f.sessionManager.getBranch()).toContainEqual(
       expect.objectContaining({
         message: expect.objectContaining({ content: "steer", role: "user" }),
@@ -709,6 +781,120 @@ describe("Pi live turn lifecycle", () => {
       f.manager.close();
       await rm(home, { force: true, recursive: true });
     }
+  });
+
+  it("streams only new command output and settles pending tools on interrupt", async () => {
+    const f = fixture();
+    await f.manager.startTurn({ input: [], threadId: "thread" }, f.connection);
+    const call = {
+      args: { command: "run checks" },
+      toolCallId: "cmd",
+      toolName: "bash",
+    };
+    f.emit({ ...call, type: "tool_execution_start" });
+    for (const text of ["", "one", "one", "one two", "sliding window"]) {
+      f.emit({
+        ...call,
+        partialResult: {
+          content: [{ text, type: "text" }],
+          details: undefined,
+        },
+        type: "tool_execution_update",
+      });
+    }
+    f.emit({
+      args: { path: "x.md" },
+      toolCallId: "pending",
+      toolName: "edit",
+      type: "tool_execution_start",
+    });
+    f.emit({
+      durationMs: 42,
+      isError: false,
+      result: {
+        content: [{ text: "final", type: "text" }],
+        structuredContent: { exit_code: 0, output: "not for display" },
+      },
+      toolCallId: "cmd",
+      toolName: "bash",
+      type: "tool_execution_end",
+    });
+    f.emit(assistantEnd("aborted"));
+    f.completion.resolve();
+    await vi.waitFor(() =>
+      expect(f.notifications.at(-1)?.method).toBe("thread/status/changed")
+    );
+    expect(
+      f.notifications.filter(
+        (event) => event.method === "item/commandExecution/outputDelta"
+      )
+    ).toMatchObject([
+      { params: { delta: "one", itemId: "cmd" } },
+      { params: { delta: " two", itemId: "cmd" } },
+    ]);
+    expect(f.notifications.slice(-4)).toMatchObject([
+      {
+        method: "item/completed",
+        params: {
+          item: {
+            aggregatedOutput: "final",
+            command: "run checks",
+            cwd: "/synthetic",
+            durationMs: 42,
+            exitCode: 0,
+            id: "cmd",
+            status: "completed",
+            type: "commandExecution",
+          },
+        },
+      },
+      {
+        method: "item/completed",
+        params: {
+          item: { id: "pending", status: "failed", type: "fileChange" },
+        },
+      },
+      { method: "turn/completed", params: { turn: { status: "interrupted" } } },
+      { method: "thread/status/changed", params: { status: { type: "idle" } } },
+    ]);
+  });
+
+  it("keeps inline credentials and structured output out of native command events", async () => {
+    const f = fixture();
+    await f.manager.startTurn({ input: [], threadId: "thread" }, f.connection);
+    const call = {
+      args: { command: "check --api-key synthetic-private" },
+      toolCallId: "cmd",
+      toolName: "bash",
+    };
+    const result = {
+      content: [
+        { text: "Authorization: Bearer synthetic-private", type: "text" },
+      ],
+      structuredContent: { exit_code: 7, output: "synthetic-private" },
+    };
+    f.emit({ ...call, type: "tool_execution_start" });
+    f.emit({ ...call, partialResult: result, type: "tool_execution_update" });
+    f.emit({
+      isError: true,
+      result,
+      toolCallId: "cmd",
+      toolName: "bash",
+      type: "tool_execution_end",
+    });
+    f.completion.resolve();
+    await vi.waitFor(() =>
+      expect(f.notifications.at(-1)).toMatchObject({
+        params: { status: { type: "idle" } },
+      })
+    );
+    expect(f.notifications.at(-3)).toMatchObject({
+      method: "item/completed",
+      params: {
+        item: { command: "[redacted]", exitCode: 7, status: "failed" },
+      },
+    });
+    expect(JSON.stringify(f.notifications)).not.toContain("synthetic-private");
   });
 
   it("persists accepted identities when the daemon owns execution", async () => {

@@ -17,6 +17,10 @@ After an extension update, run `/reload` while idle before reconnecting. An old 
 
 ## Desktop and ChatGPT Remote
 
+Mobile clients may send `summary` before a follow-up. The bridge accepts `auto`, `none`, `concise`, and `detailed` as optional hints. Pi and the model provider control the actual summary format. Model and reasoning effort changes still apply independently.
+
+For photo uploads, Remote creates a directory under `codex-remote-attachments` in the host temporary directory or in `/tmp` on Unix. The bridge accepts `fs/writeFile` only inside that tree. It finishes writing each file before replacing the previous upload on retry. Choose a Pi model with image input for JPEG, PNG, GIF or WebP photos.
+
 Use Pi's `/login` to configure the `openai-codex` OAuth provider. An API key is insufficient for Remote enrollment. Run `/codex-server pair`, then enter or scan the short-lived code in the client's connected-host flow. Once the host appears, open its Pi project or session.
 
 `running` confirms the daemon process and endpoint, not desktop rendering. A chat can be readable through the server while a custom section retains outdated membership. Configure the [native adapter](sidebar-sync.md#live-desktop-adapter) for automatic placement of new unassigned chats.
@@ -38,8 +42,11 @@ Standalone `pi-codex-app-server app-server` serves stdio, `daemon` serves WebSoc
 
 ## Configuration
 
+Choosing a model in the Remote Control new-chat picker saves a default for new threads on that host. The bridge stores the model and reasoning preference in `remote-model.json` under its server home. Explicit thread selections take precedence. The picker leaves Pi CLI settings and running sessions unchanged. Clear the remote model preference to follow Pi's default again.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `PI_CODEX_APP_SERVER_WORKSPACE_ROOT` | unset | Use this exact working directory for new, forked, and resumed remote sessions. |
 | `PI_CODEX_APP_SERVER_AUTOSTART` | `1` | Set `0` to disable extension autostart |
 | `PI_CODEX_APP_SERVER_HOME` | `<Pi agent dir>/codex-app-server` | Runtime state and logs |
 | `PI_CODEX_APP_SERVER_HOST_NAME` | Machine hostname | Connected-host display name |

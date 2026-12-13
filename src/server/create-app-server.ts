@@ -15,7 +15,7 @@ export const createAppServer = async (
 ): Promise<AppServer> => {
   const database = new MetadataDatabase(config.paths.database);
   const piModelRuntime = await PiModelRuntime.create(config);
-  const modelCatalog = new PiModelCatalog(piModelRuntime);
+  const modelCatalog = new PiModelCatalog(piModelRuntime, config.paths.home);
   const sessionRepository = new PiSessionRepository(
     database,
     path.join(config.piAgentDir, "sessions")
@@ -37,6 +37,7 @@ export const createAppServer = async (
     modelRuntime: piModelRuntime,
     sessionRepository,
     threadCatalog,
+    workspaceRoot: config.workspaceRoot,
   });
   activity.isWorking = liveSessionManager.isWorking.bind(liveSessionManager);
   return new AppServer({

@@ -5,8 +5,14 @@ import type { SortDirection } from "../../vendor/openai-codex-app-server-protoco
 const cursorSchema = z.object({
   anchor: z.string(),
   direction: z.enum(["asc", "desc"]),
+  inclusive: z.boolean().optional(),
   scope: z.string(),
 });
+
+export const inclusiveCursor = (scope: string, anchor: string): string =>
+  Buffer.from(
+    JSON.stringify({ anchor, direction: "asc", inclusive: true, scope })
+  ).toString("base64url");
 
 export const paginateHistory = <T>(
   items: readonly T[],
@@ -41,7 +47,9 @@ export const paginateHistory = <T>(
     if (cursor.scope !== options.scope || index === -1) {
       throw new Error("Invalid history cursor");
     }
-    offset = index + (cursor.direction === options.direction ? 1 : 0);
+    offset =
+      index +
+      (!cursor.inclusive && cursor.direction === options.direction ? 1 : 0);
   }
   const limit = Math.max(1, Math.min(options.limit ?? 50, 500));
   const data = ordered.slice(offset, offset + limit);

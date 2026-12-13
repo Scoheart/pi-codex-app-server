@@ -169,6 +169,14 @@ export class SessionOwnerClient {
       } else {
         turn.items[index] = structuredClone(notification.params.item);
       }
+    } else if (notification.method === "item/commandExecution/outputDelta") {
+      const item = turn.items.find(
+        (candidate) => candidate.id === notification.params.itemId
+      );
+      if (item?.type === "commandExecution" && item.status === "inProgress") {
+        item.aggregatedOutput =
+          (item.aggregatedOutput ?? "") + notification.params.delta;
+      }
     } else if (notification.method === "item/agentMessage/delta") {
       const item = turn.items.find(
         (candidate) => candidate.id === notification.params.itemId

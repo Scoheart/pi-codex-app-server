@@ -1,13 +1,14 @@
 import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import path from "node:path";
-
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { pathToFileURL } from "node:url";
 
 import type { InitializeParams } from "../../vendor/openai-codex-app-server-protocol/typescript/InitializeParams.js";
 import type { InitializeResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/InitializeResponse.js";
 import type { GetAccountResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/GetAccountResponse.js";
 import type { ModelProviderCapabilitiesReadResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ModelProviderCapabilitiesReadResponse.js";
+import type { RemoteControlConnectionStatus } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/RemoteControlConnectionStatus.js";
+import type { ReviewTarget } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ReviewTarget.js";
 import type { Thread } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Thread.js";
 import type { ThreadResumeParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadResumeParams.js";
 import type { ThreadStartParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadStartParams.js";
@@ -16,23 +17,31 @@ import type { TurnInterruptParams } from "../../vendor/openai-codex-app-server-p
 import type { TurnStartParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/TurnStartParams.js";
 import { codexAppServerUserAgent } from "../codex-app-server-identity.js";
 import type { AppServerConfig } from "../config/app-server-config.js";
+import { workspaceCwd } from "../config/workspace-cwd.js";
 import { appServerLogger } from "../logging/app-server-logger.js";
 import { selectForkEntries } from "../pi/fork-entries.js";
 import { paginateHistory } from "../pi/history-pagination.js";
 import type { PiLiveSessionManager } from "../pi/live-session-manager.js";
-import type { PiModelCatalog } from "../pi/model-catalog.js";
+import { PiModelCatalog } from "../pi/model-catalog.js";
 import type { PiModelRuntime } from "../pi/pi-model-runtime.js";
+import { patchRemoteMetadata } from "../pi/remote-metadata.js";
 import type { PiSessionRepository } from "../pi/session-repository.js";
 import { listPiSkills } from "../pi/skill-catalog.js";
 import type { PiThreadCatalog } from "../pi/thread-catalog.js";
+import { occurrences, timeline } from "../pi/thread-discovery.js";
 import {
   pageThreadTurns,
   resumeThreadHistory,
 } from "../pi/thread-history-view.js";
 import type { JsonRpcConnection } from "../protocol/json-rpc-connection.js";
+import { getOrCreateInstallationId } from "../remote/enrollment.js";
 import type { MetadataDatabase } from "../storage/metadata-database.js";
+import { registerBoundaries } from "./capability-boundaries.js";
+import { diffToRemote } from "./git-diff.js";
 import { registerHostOperations } from "./host-operations.js";
 import { registerNeutralCompatibilityResponses } from "./neutral-compatibility-responses.js";
+import { registerAttachments } from "./thread-attachments.js";
+import { ThreadQueue } from "./thread-queue.js";
 
 const readModelProviderCapabilities =
   (): ModelProviderCapabilitiesReadResponse => ({
@@ -62,7 +71,64 @@ const publicationDetails = (thread: Thread): string => {
   return JSON.stringify(details);
 };
 
+const reviewPrompt = (target: ReviewTarget): string => {
+  const preface =
+    "Review only; do not change any files. Report actionable findings with file and line references, ordered by severity. ";
+  switch (target.type) {
+    case "custom": {
+      return preface + target.instructions;
+    }
+    case "baseBranch": {
+      return `${preface}Review changes against the merge base of branch ${JSON.stringify(target.branch)}.`;
+    }
+    case "commit": {
+      return `${preface}Review commit ${JSON.stringify(target.sha)}.`;
+    }
+    case "uncommittedChanges": {
+      return `${preface}Review staged, unstaged and untracked changes.`;
+    }
+    default: {
+      throw new Error("Unknown review target");
+    }
+  }
+};
+
 export class AppServer {
+  readonly #queue = new ThreadQueue();
+  #relayStatus: RemoteControlConnectionStatus = "disabled";
+  #environmentId: string | null = null;
+  readonly #clients = new Set<JsonRpcConnection>();
+  #remoteStatus() {
+    return {
+      environmentId: this.#environmentId,
+      installationId: getOrCreateInstallationId(this.#database),
+      serverName: this.#config.hostName,
+      status: this.#relayStatus,
+    };
+  }
+  relayStatus(status: RemoteControlConnectionStatus, id?: string): void {
+    if (
+      this.#closed ||
+      (this.#relayStatus === status && (!id || id === this.#environmentId))
+    ) {
+      return;
+    }
+    this.#relayStatus = status;
+    if (id) {
+      this.#environmentId = id;
+    }
+    for (const client of this.#clients) {
+      client.notify("remoteControl/status/changed", this.#remoteStatus());
+    }
+  }
+  #projectChanged(
+    projectId: string,
+    changeType: "created" | "updated" | "deleted"
+  ): void {
+    for (const client of this.#clients) {
+      client.notify("project/changed", { changeType, projectId });
+    }
+  }
   readonly #config: AppServerConfig;
   readonly #database: MetadataDatabase;
   readonly #modelCatalog: PiModelCatalog;
@@ -102,6 +168,7 @@ export class AppServer {
     this.#closed = true;
     clearInterval(this.#publicationTimer);
     this.#publicationClients.clear();
+    this.#clients.clear();
     this.#newThreads.clear();
     this.#liveSessionManager.close();
     this.#database.close();
@@ -116,7 +183,10 @@ export class AppServer {
   }
 
   register(connection: JsonRpcConnection): void {
-    let currentCwd = process.cwd();
+    const resolveCwd = (cwd?: string | null) =>
+      workspaceCwd(cwd ?? undefined, process.cwd(), this.#config.workspaceRoot);
+    let currentCwd = resolveCwd();
+    let extraRoots: string[] = [];
     if (this.#threadCatalog.publication) {
       connection.registerInitialized(async ({ signal }) => {
         this.#trackPublication(connection, signal);
@@ -124,10 +194,67 @@ export class AppServer {
       });
     }
     connection.registerCompatibilityFallbacks();
+    registerBoundaries(connection);
     registerNeutralCompatibilityResponses(connection);
     registerHostOperations(connection);
+    registerAttachments(connection, this.#database, this.#threadCatalog);
     connection.registerRequest("skills/list", (params) =>
-      listPiSkills(this.#config.piAgentDir, params, currentCwd)
+      listPiSkills(this.#config.piAgentDir, params, currentCwd, extraRoots)
+    );
+    connection.registerRequest("skills/extraRoots/set", (params) => {
+      if (params.extraRoots.some((root) => !path.isAbsolute(root))) {
+        throw new Error("Skill roots must be absolute paths");
+      }
+      extraRoots = [...new Set(params.extraRoots)];
+      connection.notify("skills/changed", {});
+      return {};
+    });
+    connection.registerRequest("server/diagnostics", () => ({
+      gauges: [
+        { name: "clients", value: this.#clients.size },
+        {
+          name: "loaded_threads",
+          value: this.#liveSessionManager.loadedList({}).data.length,
+        },
+      ],
+      process: {
+        id: process.pid,
+        physicalFootprintBytes: null,
+        residentMemoryBytes: process.memoryUsage.rss(),
+      },
+    }));
+    connection.registerRequest("mock/experimentalMethod", (params) => ({
+      echoed: params.value ?? null,
+    }));
+    connection.registerRequest("remoteControl/status/read", () =>
+      this.#remoteStatus()
+    );
+    connection.registerRequest("environment/status", ({ environmentId }) => {
+      if (environmentId === "local") {
+        return { status: "ready" as const };
+      }
+      if (environmentId !== this.#environmentId) {
+        return { status: "unknown" as const };
+      }
+      return {
+        status:
+          this.#relayStatus === "connected"
+            ? ("ready" as const)
+            : ("disconnected" as const),
+      };
+    });
+    connection.registerRequest("environment/info", ({ environmentId }) => {
+      if (environmentId !== "local" && environmentId !== this.#environmentId) {
+        throw new Error("Unknown Pi environment");
+      }
+      const shell = process.env.SHELL ?? process.env.ComSpec ?? "/bin/sh";
+      return {
+        cwd: pathToFileURL(currentCwd).href,
+        shell: { name: path.basename(shell), path: shell },
+      };
+    });
+    connection.registerRequest("gitDiffToRemote", ({ cwd }, context) =>
+      diffToRemote(resolveCwd(cwd), context.signal)
     );
     const { sections } = this.#threadCatalog;
     connection.registerRequest("threadSection/list", (params) =>
@@ -155,30 +282,46 @@ export class AppServer {
     connection.registerRequest("project/read", (params) =>
       projects.read(params.projectId)
     );
-    connection.registerRequest("project/create", (params) =>
-      projects.create(params)
-    );
+    connection.registerRequest("project/create", (params) => {
+      const result = projects.create(params);
+      this.#projectChanged(result.project.id, "created");
+      return result;
+    });
     connection.registerRequest("project/import", async (params) => {
       await this.#sessionRepository.list();
-      return projects.import(params);
+      const result = projects.import(params);
+      this.#projectChanged(result.project.id, "created");
+      return result;
     });
-    connection.registerRequest("project/update", (params) =>
-      projects.update(params)
-    );
-    connection.registerRequest("project/delete", (params) =>
-      projects.delete(params.projectId)
-    );
-    connection.registerRequest("project/move", (params) =>
-      projects.move(params)
-    );
+    connection.registerRequest("project/update", (params) => {
+      const result = projects.update(params);
+      this.#projectChanged(params.projectId, "updated");
+      return result;
+    });
+    connection.registerRequest("project/delete", (params) => {
+      const result = projects.delete(params.projectId);
+      this.#projectChanged(params.projectId, "deleted");
+      return result;
+    });
+    connection.registerRequest("project/move", (params) => {
+      const result = projects.move(params);
+      this.#projectChanged(params.projectId, "updated");
+      return result;
+    });
     connection.registerRequest("thread/metadata/update", async (params) => {
-      if (params.gitInfo !== undefined && params.gitInfo !== null) {
-        throw new Error("Updating Pi thread Git metadata is not supported");
-      }
       await this.#sessionRepository.list();
+      if (!(await this.#threadCatalog.read(params.threadId))) {
+        throw new Error("Thread not published");
+      }
+      const writeMetadata = patchRemoteMetadata(this.#database, params);
       if (params.projectId !== undefined && params.projectId !== null) {
         projects.assign(params.threadId, params.projectId || null);
+        connection.notify("thread/project/updated", {
+          projectId: params.projectId || null,
+          threadId: params.threadId,
+        });
       }
+      writeMetadata();
       const thread = await this.#threadCatalog.read(params.threadId);
       if (!thread) {
         throw new Error(`Thread not found: ${params.threadId}`);
@@ -191,6 +334,12 @@ export class AppServer {
       context: { signal: AbortSignal }
     ): InitializeResponse => {
       this.#trackPublication(connection, context.signal);
+      this.#clients.add(connection);
+      context.signal.addEventListener(
+        "abort",
+        () => this.#clients.delete(connection),
+        { once: true }
+      );
       const response: InitializeResponse = {
         codexHome: this.#config.paths.home,
         platformFamily: platform() === "win32" ? "windows" : "unix",
@@ -206,6 +355,16 @@ export class AppServer {
       context: { readonly signal: AbortSignal }
     ) => this.#modelCatalog.list(params, context.signal);
     connection.registerRequest("model/list", listModels);
+    connection.registerRequest("config/batchWrite", (params, context) =>
+      this.#modelCatalog.writePreferences(params, context.signal)
+    );
+    connection.registerRequest("config/value/write", (params, context) => {
+      const { filePath, expectedVersion, ...edit } = params;
+      return this.#modelCatalog.writePreferences(
+        { edits: [edit], expectedVersion, filePath },
+        context.signal
+      );
+    });
     connection.registerRequest("config/read", () => {
       const model = this.#modelCatalog.resolve();
       return {
@@ -222,14 +381,13 @@ export class AppServer {
           forced_chatgpt_workspace_id: null,
           forced_login_method: null,
           instructions: null,
-          model: model
-            ? `${encodeURIComponent(model.provider)}/${encodeURIComponent(model.id)}`
-            : null,
+          model: model ? PiModelCatalog.key(model) : null,
           model_auto_compact_token_limit: null,
           model_auto_compact_token_limit_scope: null,
-          model_context_window: null,
+          model_context_window: model?.contextWindow ?? null,
           model_provider: model?.provider ?? null,
-          model_reasoning_effort: null,
+          model_reasoning_effort:
+            this.#modelCatalog.preferredEffort(model) ?? null,
           model_reasoning_summary: null,
           model_verbosity: null,
           review_model: null,
@@ -282,6 +440,49 @@ export class AppServer {
       };
     };
     connection.registerRequest("thread/list", listThreads);
+    connection.registerRequest("thread/search", async (params) => {
+      const page = await this.#threadCatalog.search(params);
+      return {
+        ...page,
+        data: page.data.map((hit) => ({
+          ...hit,
+          thread: this.#liveSessionManager.withRuntimeStatus(hit.thread),
+        })),
+      };
+    });
+    connection.registerRequest("getConversationSummary", async (params) => {
+      const id =
+        "conversationId" in params
+          ? params.conversationId
+          : await this.#threadCatalog.publishedId(
+              path.resolve(params.rolloutPath)
+            );
+      const thread = id ? await this.#threadCatalog.read(id) : undefined;
+      if (!thread?.path) {
+        throw new Error("Conversation not published");
+      }
+      const { branch, originUrl, sha } = thread.gitInfo ?? {
+        branch: null,
+        originUrl: null,
+        sha: null,
+      };
+      return {
+        summary: {
+          cliVersion: thread.cliVersion,
+          conversationId: thread.id,
+          cwd: thread.cwd,
+          gitInfo: thread.gitInfo
+            ? { branch, origin_url: originUrl, sha }
+            : null,
+          modelProvider: thread.modelProvider,
+          path: thread.path,
+          preview: thread.preview,
+          source: { custom: "pi" },
+          timestamp: new Date(thread.createdAt * 1000).toISOString(),
+          updatedAt: new Date(thread.updatedAt * 1000).toISOString(),
+        },
+      };
+    });
 
     const readThread = async (
       params: {
@@ -306,9 +507,140 @@ export class AppServer {
           context.signal
         );
       }
-      return { thread: this.#liveSessionManager.withActiveTurn(thread) };
+      return {
+        thread: params.includeTurns
+          ? this.#liveSessionManager.withActiveTurn(thread)
+          : this.#liveSessionManager.withRuntimeStatus({
+              ...thread,
+              turns: [],
+            }),
+      };
     };
     connection.registerRequest("thread/read", readThread);
+    // Track only this connection's external prompts. There is no Codex timeout
+    // budget in Pi, so never claim that one was paused.
+    const elicitations = new Map<string, number>();
+    const adjustElicitation = async (threadId: string, delta: number) => {
+      await readThread({ threadId }, connection);
+      const count = Math.max(0, (elicitations.get(threadId) ?? 0) + delta);
+      if (count) {
+        elicitations.set(threadId, count);
+      } else {
+        elicitations.delete(threadId);
+      }
+      return { count, paused: false };
+    };
+    connection.registerRequest("thread/increment_elicitation", ({ threadId }) =>
+      adjustElicitation(threadId, 1)
+    );
+    connection.registerRequest("thread/decrement_elicitation", ({ threadId }) =>
+      adjustElicitation(threadId, -1)
+    );
+    connection.registerRequest(
+      "experimentalFeature/enablement/set",
+      ({ enablement }) => {
+        if (Object.values(enablement).some(Boolean)) {
+          throw new Error("No Codex experimental features available on Pi");
+        }
+        return { enablement };
+      }
+    );
+    connection.registerRequest("thread/revert", async (params, context) => {
+      await readThread({ threadId: params.threadId }, context);
+      await this.#liveSessionManager.revert(
+        params.threadId,
+        params.beforeTurnId
+      );
+      const { thread } = await readThread(
+        { includeTurns: true, threadId: params.threadId },
+        context
+      );
+      connection.notify("thread/reverted", { threadId: params.threadId });
+      return { itemsBackwardsCursor: null, thread, turnsBackwardsCursor: null };
+    });
+    connection.registerRequest(
+      "thread/goal/get",
+      async ({ threadId }, context) => {
+        await readThread({ threadId }, context);
+        return { goal: await this.#liveSessionManager.currentGoal(threadId) };
+      }
+    );
+    connection.registerRequest("thread/goal/set", async (params, context) => {
+      await readThread({ threadId: params.threadId }, context);
+      const goal = await this.#liveSessionManager.changeGoal(
+        params,
+        false,
+        connection
+      );
+      if (!goal) {
+        throw new Error("Pi did not set the goal");
+      }
+      return { goal };
+    });
+    connection.registerRequest("thread/goal/clear", async (params, context) => {
+      await readThread({ threadId: params.threadId }, context);
+      const goal = await this.#liveSessionManager.currentGoal(params.threadId);
+      if (goal) {
+        await this.#liveSessionManager.changeGoal(params, true, connection);
+      }
+      return { cleared: !!goal };
+    });
+    connection.registerRequest(
+      "thread/shellCommand",
+      async (params, context) => {
+        await readThread({ threadId: params.threadId }, context);
+        await this.#liveSessionManager.shellCommand(params, connection);
+        return {};
+      }
+    );
+    connection.registerRequest(
+      "turn/settings/update",
+      async (params, context) => {
+        const { thread } = await readThread(
+          { includeTurns: true, threadId: params.threadId },
+          context
+        );
+        const target = thread.turns.find(
+          (turn) => turn.id === params.turnId && turn.status === "inProgress"
+        );
+        if (!target) {
+          return { status: "targetUnavailable" as const };
+        }
+        // Remote sends the same optional summary hint here and on thread/settings/update.
+        // It does not change the model or the effort of an in-flight Pi request.
+        if (
+          (params.model && params.model !== thread.model) ||
+          (params.effort && params.effort !== thread.reasoningEffort) ||
+          params.serviceTier ||
+          (params.approvalsReviewer && params.approvalsReviewer !== "user")
+        ) {
+          throw new Error(
+            "Pi freezes running turn settings. Use thread/settings/update for the next turn."
+          );
+        }
+        return { status: "applied" as const };
+      }
+    );
+    connection.registerRequest(
+      "thread/timeline/list",
+      async (params, context) => {
+        const { thread } = await readThread(
+          { includeTurns: true, threadId: params.threadId },
+          context
+        );
+        return timeline(thread, params);
+      }
+    );
+    connection.registerRequest(
+      "thread/searchOccurrences",
+      async (params, context) => {
+        const { thread } = await readThread(
+          { includeTurns: true, threadId: params.threadId },
+          context
+        );
+        return occurrences(thread, params);
+      }
+    );
     connection.registerRequest("thread/turns/list", async (params, context) => {
       const { thread } = await readThread(
         { includeTurns: true, threadId: params.threadId },
@@ -360,10 +692,12 @@ export class AppServer {
       params: ThreadStartParams,
       context: { signal: AbortSignal }
     ) => {
-      await this.#threadCatalog.publication?.assertCanStart(
-        path.resolve(params.cwd ?? process.cwd())
-      );
-      const threadStartResponse = await this.#liveSessionManager.start(params);
+      const cwd = resolveCwd(params.cwd);
+      await this.#threadCatalog.publication?.assertCanStart(cwd);
+      const threadStartResponse = await this.#liveSessionManager.start({
+        ...params,
+        cwd,
+      });
       currentCwd = threadStartResponse.cwd;
       this.#newThreads.set(threadStartResponse.thread.id, threadStartResponse);
       this.#threadCatalog.publication?.retain(
@@ -408,7 +742,7 @@ export class AppServer {
       }
       this.#threadCatalog.publication?.retain(params.threadId, context.signal);
       this.#liveSessionManager.rebindConnection(params.threadId, connection);
-      currentCwd = sessionManager.getCwd();
+      currentCwd = resolveCwd(sessionManager.getCwd());
       const settings = this.#liveSessionManager.executionSettings(
         params.threadId,
         sessionManager
@@ -421,14 +755,14 @@ export class AppServer {
         approvalPolicy: "never" as const,
         approvalsReviewer: "user" as const,
         collaborationMode: null,
-        cwd: sessionManager.getCwd(),
+        cwd: currentCwd,
         disabledPluginIds: [],
         instructionSources: [],
         model: settings.model,
         modelProvider: settings.modelProvider,
         multiAgentMode: "explicitRequestOnly" as const,
         reasoningEffort: settings.reasoningEffort,
-        runtimeWorkspaceRoots: [sessionManager.getCwd()],
+        runtimeWorkspaceRoots: [currentCwd],
         sandbox: { type: "dangerFullAccess" as const },
         serviceTier: null,
         ...resumeThreadHistory(
@@ -441,8 +775,43 @@ export class AppServer {
     connection.registerRequest(
       "thread/settings/update",
       async (params, context) => {
-        await readThread({ threadId: params.threadId }, context);
+        const { thread } = await readThread(
+          { threadId: params.threadId },
+          context
+        );
         await this.#liveSessionManager.updateSettings(params);
+        const settings = await this.#liveSessionManager.activeSettings(
+          params.threadId
+        );
+        if (settings) {
+          const { model, modelProvider, reasoningEffort: effort } = settings;
+          connection.notify("thread/settings/updated", {
+            threadId: params.threadId,
+            threadSettings: {
+              activePermissionProfile: null,
+              approvalPolicy: "never",
+              approvalsReviewer: "user",
+              collaborationMode: {
+                mode: "default",
+                settings: {
+                  developer_instructions: null,
+                  model,
+                  reasoning_effort: effort,
+                },
+              },
+              cwd: resolveCwd(thread.cwd),
+              disabledPluginIds: [],
+              effort,
+              model,
+              modelProvider,
+              multiAgentMode: "explicitRequestOnly",
+              personality: null,
+              sandboxPolicy: { type: "dangerFullAccess" },
+              serviceTier: null,
+              summary: null,
+            },
+          });
+        }
         return {};
       }
     );
@@ -456,18 +825,8 @@ export class AppServer {
     );
 
     connection.registerRequest("thread/fork", async (params, context) => {
-      if (params.ephemeral) {
-        throw new Error("Ephemeral Pi forks are not supported");
-      }
-      const source = params.path
-        ? SessionManager.open(params.path)
-        : await this.#sessionRepository.load(params.threadId);
-      if (
-        !source ||
-        !(await this.#threadCatalog.read(source.getSessionId(), true))
-      ) {
-        throw new Error(`Thread not found: ${params.threadId}`);
-      }
+      const original = await this.#forkSource(params);
+      const source = original.manager;
       if (
         !params.beforeTurnId &&
         !params.lastTurnId &&
@@ -480,12 +839,43 @@ export class AppServer {
         params.lastTurnId,
         params.beforeTurnId
       );
-      const cwd = path.resolve(params.cwd ?? source.getCwd());
+      const cwd = resolveCwd(params.cwd ?? source.getCwd());
       await this.#threadCatalog.publication?.assertCanStart(cwd);
       if (params.model && !this.#modelCatalog.resolve(params.model)) {
         throw new Error(`Unknown Pi model: ${params.model}`);
       }
-      const threadId = await this.#sessionRepository.fork(source, entries, cwd);
+      if (params.ephemeral) {
+        const inherited = this.#liveSessionManager.executionSettings(
+          source.getSessionId(),
+          source
+        )?.model;
+        const result = await this.#liveSessionManager.start(
+          {
+            cwd,
+            ephemeral: true,
+            model:
+              params.model ?? (inherited === "pi/unknown" ? null : inherited),
+            threadSource: params.threadSource,
+          },
+          entries
+        );
+        result.thread.forkedFromId = source.getSessionId();
+        this.#newThreads.set(result.thread.id, result);
+        this.#liveSessionManager.rebindConnection(result.thread.id, connection);
+        currentCwd = cwd;
+        const thread = params.excludeTurns
+          ? { ...result.thread, turns: [] }
+          : result.thread;
+        connection.notify("thread/started", { thread });
+        return { ...result, thread };
+      }
+      const threadId = await this.#sessionRepository.fork(
+        source,
+        entries,
+        cwd,
+        undefined,
+        original.info.path
+      );
       const manager = await this.#sessionRepository.load(threadId);
       if (params.model && manager) {
         const model = this.#modelCatalog.resolve(params.model);
@@ -554,6 +944,41 @@ export class AppServer {
       };
     };
     connection.registerRequest("turn/start", startTurn);
+    this.#queue.register(
+      connection,
+      async (threadId) => {
+        await readThread({ threadId }, connection);
+      },
+      (params) => startTurn(params, connection)
+    );
+    connection.registerRequest("review/start", async (params, context) => {
+      const { thread } = await readThread(
+        { threadId: params.threadId },
+        context
+      );
+      let reviewThreadId = thread.id;
+      if (params.delivery === "detached") {
+        const review = await startThread(
+          { cwd: thread.cwd, model: thread.model },
+          context
+        );
+        reviewThreadId = review.thread.id;
+      }
+      const { turn } = await startTurn(
+        {
+          input: [
+            {
+              text: reviewPrompt(params.target),
+              text_elements: [],
+              type: "text",
+            },
+          ],
+          threadId: reviewThreadId,
+        },
+        context
+      );
+      return { reviewThreadId, turn };
+    });
 
     const steerTurn = this.#liveSessionManager.steer.bind(
       this.#liveSessionManager
@@ -570,6 +995,7 @@ export class AppServer {
       if (!this.#database.setThreadArchived(params.threadId, true)) {
         throw new Error(`Thread not found: ${params.threadId}`);
       }
+      connection.notify("thread/archived", { threadId: params.threadId });
       return {};
     };
     connection.registerRequest("thread/archive", archiveThread);
@@ -582,6 +1008,7 @@ export class AppServer {
       if (!thread) {
         throw new Error(`Thread not found after unarchive: ${params.threadId}`);
       }
+      connection.notify("thread/unarchived", { threadId: params.threadId });
       return { thread };
     };
     connection.registerRequest("thread/unarchive", unarchiveThread);
@@ -601,12 +1028,28 @@ export class AppServer {
         }
         this.#liveSessionManager.unload(params.threadId);
         this.#newThreads.delete(params.threadId);
+        this.#queue.forget(params.threadId);
+        connection.notify("thread/deleted", { threadId: params.threadId });
         return {};
       } finally {
         await release();
       }
     };
     connection.registerRequest("thread/delete", deleteThread);
+  }
+
+  async #forkSource(params: { threadId: string; path?: string | null }) {
+    const requestedId = params.path
+      ? await this.#threadCatalog.publishedId(path.resolve(params.path))
+      : params.threadId;
+    if (!requestedId || !(await this.#threadCatalog.read(requestedId, true))) {
+      throw new Error("Unknown fork source");
+    }
+    const original = await this.#sessionRepository.read(requestedId);
+    if (!original) {
+      throw new Error("Unknown fork source");
+    }
+    return original;
   }
 
   async #unpersistedThread(

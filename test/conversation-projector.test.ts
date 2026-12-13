@@ -91,6 +91,109 @@ describe("Pi conversation projection", () => {
     ).toThrow("Unsupported Pi message");
   });
 
+  test("keeps interrupted operations, agent labels and image results distinct on replay", () => {
+    const turns = projectPiConversation(
+      [
+        {
+          id: "call",
+          message: {
+            api: "openai-responses",
+            content: [
+              {
+                arguments: { command: "check" },
+                id: "one",
+                name: "bash",
+                type: "toolCall",
+              },
+              {
+                arguments: { path: "src", pattern: "needle" },
+                id: "two",
+                name: "grep",
+                type: "toolCall",
+              },
+              { arguments: {}, id: "three", name: "ls", type: "toolCall" },
+              {
+                arguments: { agent: "reviewer", task: "not part of the title" },
+                id: "four",
+                name: "subagent",
+                type: "toolCall",
+              },
+              {
+                arguments: { path: "example.PNG" },
+                id: "five",
+                name: "read",
+                type: "toolCall",
+              },
+              {
+                arguments: { path: 42 },
+                id: "six",
+                name: "read",
+                type: "toolCall",
+              },
+            ],
+            model: "gpt-test",
+            provider: "openai",
+            role: "assistant",
+            stopReason: "toolUse",
+            timestamp: 1,
+            usage,
+          },
+          parentId: null,
+          timestamp: "2026-01-01T00:00:01.000Z",
+          type: "message",
+        },
+        {
+          id: "result",
+          message: {
+            content: [{ data: "YWJj", mimeType: "image/png", type: "image" }],
+            isError: false,
+            role: "toolResult",
+            timestamp: 2,
+            toolCallId: "five",
+            toolName: "read",
+          },
+          parentId: "call",
+          timestamp: "2026-01-01T00:00:02.000Z",
+          type: "message",
+        },
+      ],
+      "/workspace"
+    );
+    expect(turns[0]?.status).toBe("interrupted");
+    expect(turns[0]?.items).toMatchObject([
+      {
+        command: "check",
+        exitCode: null,
+        status: "failed",
+        type: "commandExecution",
+      },
+      {
+        commandActions: [{ path: "src", query: "needle", type: "search" }],
+        status: "failed",
+      },
+      { commandActions: [{ path: null, type: "listFiles" }], status: "failed" },
+      {
+        status: "failed",
+        success: false,
+        tool: "subagent: reviewer",
+        type: "dynamicToolCall",
+      },
+      {
+        contentItems: [
+          { imageUrl: "data:image/png;base64,YWJj", type: "inputImage" },
+        ],
+        status: "completed",
+        type: "dynamicToolCall",
+      },
+      {
+        arguments: { path: 42 },
+        status: "failed",
+        tool: "read",
+        type: "dynamicToolCall",
+      },
+    ]);
+  });
+
   test("groups messages into turns and joins tool calls with their results", () => {
     const entries = [
       {
@@ -178,7 +281,7 @@ describe("Pi conversation projection", () => {
       delivery: null,
       id: "assistant-2:0",
       memoryCitation: null,
-      phase: null,
+      phase: "final_answer",
       questions: null,
       text: "Found the entry point.",
       type: "agentMessage",

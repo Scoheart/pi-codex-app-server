@@ -4,19 +4,24 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type {
+  SessionEntry,
+  AgentSession,
+} from "@earendil-works/pi-coding-agent";
 import {
   SessionManager,
   createAgentSession,
   VERSION as PI_VERSION,
 } from "@earendil-works/pi-coding-agent";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 
 import type { Thread } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Thread.js";
+import type { ThreadGoalSetParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadGoalSetParams.js";
 import type { ThreadItem } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadItem.js";
 import type { ThreadLoadedListParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadLoadedListParams.js";
 import type { ThreadLoadedListResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadLoadedListResponse.js";
 import type { ThreadSettingsUpdateParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadSettingsUpdateParams.js";
+import type { ThreadShellCommandParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadShellCommandParams.js";
 import type { ThreadStartParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadStartParams.js";
 import type { ThreadStartResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadStartResponse.js";
 import type { Turn } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Turn.js";
@@ -24,6 +29,7 @@ import type { TurnStartParams } from "../../vendor/openai-codex-app-server-proto
 import type { TurnSteerParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/TurnSteerParams.js";
 import type { TurnSteerResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/TurnSteerResponse.js";
 import type { UserInput } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/UserInput.js";
+import { workspaceCwd } from "../config/workspace-cwd.js";
 import { appServerLogger } from "../logging/app-server-logger.js";
 import type { JsonRpcConnection } from "../protocol/json-rpc-connection.js";
 import {
@@ -32,7 +38,10 @@ import {
 } from "../protocol/validation.js";
 import { findAcceptedTurn } from "./accepted-turn.js";
 import { projectPiConversation } from "./conversation-projector.js";
+import { bindRemoteDialogs } from "./extension-dialogs.js";
+import { selectForkEntries } from "./fork-entries.js";
 import {
+  closePendingTools,
   emptyTurn,
   handleEvent,
   notifyItemStarted,
@@ -46,6 +55,7 @@ import { acquireSessionLease } from "./session-owner.js";
 import { readPiPresence } from "./session-presence.js";
 import type { PiSessionRepository } from "./session-repository.js";
 import type { PiThreadCatalog } from "./thread-catalog.js";
+import { goalCommand, readGoal } from "./thread-goal.js";
 import {
   applyThreadSettings,
   pendingThreadSettings,
@@ -53,7 +63,15 @@ import {
   updateThreadSettings,
 } from "./thread-settings.js";
 import type { ThreadSettingsTarget } from "./thread-settings.js";
+import {
+  createToolItem,
+  commandOutput,
+  toolResult,
+  interruptToolItem,
+} from "./tool-item.js";
+import { usageSnapshot } from "./turn-progress.js";
 import { persistTurnReceipt } from "./turn-receipt.js";
+import { assertSupportedPiInput } from "./user-input-support.js";
 
 const dataUrlSchema = z
   .string()
@@ -80,6 +98,10 @@ const MIME_TYPES = new Map([
 ]);
 
 interface LoadedSession {
+  ephemeral?: boolean;
+  extensionsBound?: boolean;
+  shell?: boolean;
+  dialogs?: AbortController;
   active?: ActiveTurn;
   completion?: Promise<void>;
   readonly session: AgentSession;
@@ -176,6 +198,7 @@ export class PiLiveSessionManager {
   #ownerTimer?: ReturnType<typeof setInterval>;
   readonly #starting = new Set<string>();
   readonly #home?: string;
+  readonly #workspaceRoot?: string;
   readonly #lastDeliveredTurn = new Map<string, string>();
   readonly #lostOwners = new Map<
     string,
@@ -202,12 +225,14 @@ export class PiLiveSessionManager {
 
   constructor(options: {
     readonly home?: string;
+    readonly workspaceRoot?: string;
     readonly modelCatalog: PiModelCatalog;
     readonly modelRuntime: PiModelRuntime;
     readonly sessionRepository: PiSessionRepository;
     readonly threadCatalog: PiThreadCatalog;
   }) {
     this.#home = options.home;
+    this.#workspaceRoot = options.workspaceRoot;
     this.#modelCatalog = options.modelCatalog;
     this.#modelRuntime = options.modelRuntime;
     this.#sessionRepository = options.sessionRepository;
@@ -224,7 +249,11 @@ export class PiLiveSessionManager {
     this.#closed = true;
     clearInterval(this.#ownerTimer);
     for (const loaded of this.#loaded.values()) {
+      loaded.dialogs?.abort();
       loaded.session.dispose();
+      if (loaded.shell) {
+        loaded.session.abortBash();
+      }
       if (!loaded.active) {
         void PiLiveSessionManager.#releaseLease(loaded);
       }
@@ -271,14 +300,17 @@ export class PiLiveSessionManager {
     }
   }
 
-  async start(params: ThreadStartParams): Promise<ThreadStartResponse> {
+  async start(
+    params: ThreadStartParams,
+    entries?: SessionEntry[]
+  ): Promise<ThreadStartResponse> {
     const cwd = path.resolve(params.cwd ?? process.cwd());
     const model = this.#modelCatalog.resolve(params.model);
     if (!model) {
       throw new Error(`Unknown Pi model: ${params.model}`);
     }
     const sessionManager = params.ephemeral
-      ? SessionManager.inMemory(cwd)
+      ? SessionManager.inMemory(cwd, undefined, entries)
       : SessionManager.create(cwd);
     const release = this.#home
       ? await acquireSessionLease(this.#home, sessionManager.getSessionId())
@@ -289,9 +321,17 @@ export class PiLiveSessionManager {
         model,
         modelRuntime: this.#modelRuntime.modelRuntime,
         sessionManager,
+        thinkingLevel: this.#modelCatalog.preferredEffort(model),
       });
-      this.#loaded.set(session.sessionId, { release, session });
+      this.#loaded.set(session.sessionId, {
+        ephemeral: params.ephemeral ?? false,
+        release,
+        session,
+      });
       const thread = await this.#threadFor(session, params.threadSource);
+      if (entries) {
+        thread.turns = [...projectPiConversation(entries, cwd)];
+      }
       return PiLiveSessionManager.#startResponse(session, thread);
     } catch (error) {
       await release?.();
@@ -347,7 +387,10 @@ export class PiLiveSessionManager {
                 threadId,
                 turnId: turn.id,
               });
-              if (turn.status !== "inProgress") {
+              if (
+                turn.status !== "inProgress" ||
+                ("status" in item && item.status !== "inProgress")
+              ) {
                 notifier.notify("item/completed", {
                   completedAtMs: Date.now(),
                   item,
@@ -417,6 +460,22 @@ export class PiLiveSessionManager {
               "Pi session owner disconnected. Reconnect to inspect the persisted result before retrying.",
             misalignment: null,
           };
+          for (const item of turn.items) {
+            if (
+              (item.type === "commandExecution" ||
+                item.type === "fileChange" ||
+                item.type === "dynamicToolCall") &&
+              item.status === "inProgress"
+            ) {
+              interruptToolItem(item);
+              this.#notifier(threadId).notify("item/completed", {
+                completedAtMs: Date.now(),
+                item,
+                threadId,
+                turnId: turn.id,
+              });
+            }
+          }
           this.#lostOwners.set(threadId, {
             historyTurnCount: snapshot.historyTurnCount,
             turn,
@@ -476,7 +535,10 @@ export class PiLiveSessionManager {
       ? await acquireSessionLease(this.#home, threadId)
       : undefined;
     try {
-      const sessionManager = await this.#sessionRepository.load(threadId);
+      const cwd = this.#workspaceRoot
+        ? workspaceCwd(undefined, process.cwd(), this.#workspaceRoot)
+        : undefined;
+      const sessionManager = await this.#sessionRepository.load(threadId, cwd);
       if (!sessionManager) {
         await release?.();
         return undefined;
@@ -507,7 +569,12 @@ export class PiLiveSessionManager {
       return await this.#startTurn(params, connection);
     } catch (error) {
       const loaded = this.#loaded.get(params.threadId);
-      if (loaded?.release && !loaded.active && !loaded.session.isStreaming) {
+      if (
+        loaded?.release &&
+        !loaded.ephemeral &&
+        !loaded.active &&
+        !loaded.session.isStreaming
+      ) {
         loaded.session.dispose();
         await PiLiveSessionManager.#releaseLease(loaded);
         this.#loaded.delete(params.threadId);
@@ -530,7 +597,8 @@ export class PiLiveSessionManager {
         await owner.request({
           id: randomUUID(),
           method: "thread/settings/update",
-          params,
+          // Already-running v3 TUI owners reject non-default summary hints before a steer.
+          params: { ...params, summary: null },
         });
         return;
       }
@@ -613,6 +681,7 @@ export class PiLiveSessionManager {
     params: TurnStartParams,
     connection: JsonRpcConnection
   ): Promise<Turn> {
+    assertSupportedPiInput(params.input);
     this.rebindConnection(params.threadId, connection);
     const owner = await this.attachOwner(params.threadId);
     const accepted = await this.#acceptedTurn(
@@ -652,10 +721,43 @@ export class PiLiveSessionManager {
       this.#settingsTarget(loaded.session),
       turnThreadSettings(params)
     );
-    const turn = emptyTurn(params.rootTurnId);
+    const active = this.#begin(loaded, params.threadId, params.rootTurnId);
+    const userItem: ThreadItem = {
+      clientId: params.clientUserMessageId ?? null,
+      content: params.input,
+      id: randomUUID(),
+      type: "userMessage",
+    };
+    notifyItemStarted(active, userItem);
+    notifyItemCompleted(active, userItem);
+    loaded.completion = this.#runPrompt(
+      loaded,
+      active,
+      connection,
+      async () => {
+        const inputImages = await images(params.input);
+        if (active.interrupted) {
+          return;
+        }
+        await loaded.session.prompt(textPrompt(params.input), {
+          images: inputImages,
+          source: "rpc",
+        });
+      }
+    );
+    return active.turn;
+  }
+
+  #begin(
+    loaded: LoadedSession,
+    threadId: string,
+    rootTurnId?: string | null
+  ): ActiveTurn {
+    const turn = emptyTurn(rootTurnId);
     const active: ActiveTurn = {
       agentItems: new Map(),
-      connection: this.#notifier(params.threadId),
+      connection: this.#notifier(threadId),
+      cwd: loaded.session.sessionManager.getCwd(),
       historyEntryId:
         loaded.session.sessionManager.getBranch().at(-1)?.id ?? null,
       historyTurnCount: projectPiConversation(
@@ -665,7 +767,11 @@ export class PiLiveSessionManager {
       interrupted: false,
       reasoningItems: new Map(),
       startedAtMs: Date.now(),
-      threadId: params.threadId,
+      threadId,
+      tokenUsage: usageSnapshot(
+        loaded.session.sessionManager.getBranch(),
+        loaded.session.model?.contextWindow
+      ),
       toolItems: new Map(),
       turn,
     };
@@ -673,24 +779,267 @@ export class PiLiveSessionManager {
     active.unsubscribe = loaded.session.subscribe((event) =>
       handleEvent(active, event)
     );
-    const userItem: ThreadItem = {
-      clientId: params.clientUserMessageId ?? null,
-      content: params.input,
-      id: randomUUID(),
-      type: "userMessage",
-    };
     active.connection.notify("thread/status/changed", {
       status: { activeFlags: [], type: "active" },
-      threadId: params.threadId,
+      threadId,
     });
     active.connection.notify("turn/started", {
-      threadId: params.threadId,
+      threadId,
       turn,
     });
-    notifyItemStarted(active, userItem);
-    notifyItemCompleted(active, userItem);
-    loaded.completion = this.#runPrompt(loaded, active, params.input);
-    return turn;
+    return active;
+  }
+
+  async revert(threadId: string, beforeTurnId: string): Promise<void> {
+    if (this.isWorking(threadId) || this.#starting.has(threadId)) {
+      throw new Error("Thread is busy");
+    }
+    this.#starting.add(threadId);
+    try {
+      const native = this.#home ? await readPiPresence(this.#home) : undefined;
+      if ((await this.attachOwner(threadId)) || native?.has(threadId)) {
+        throw new Error("Close the Pi TUI before reverting its session");
+      }
+      const loaded = this.#loaded.get(threadId);
+      if (loaded?.ephemeral) {
+        throw new Error("Revert requires a persistent idle Pi thread");
+      }
+      const release =
+        !loaded && this.#home
+          ? await acquireSessionLease(this.#home, threadId)
+          : undefined;
+      try {
+        const manager =
+          loaded?.session.sessionManager ??
+          (await this.#sessionRepository.load(threadId));
+        if (!manager || manager.getSessionId() !== threadId) {
+          throw new Error("Unknown Pi thread");
+        }
+        const previous = selectForkEntries(manager, undefined, beforeTurnId).at(
+          -1
+        );
+        if (previous) {
+          manager.branch(previous.id);
+        } else {
+          manager.resetLeaf();
+        }
+        // Persist the new leaf through Pi, keeping the abandoned branch recoverable.
+        manager.appendCustomEntry("codex-app-server.revert.v1", {
+          beforeTurnId,
+        });
+        this.#lostOwners.delete(threadId);
+        if (loaded) {
+          loaded.session.dispose();
+          await PiLiveSessionManager.#releaseLease(loaded);
+          this.#loaded.delete(threadId);
+        }
+      } finally {
+        await release?.();
+      }
+    } finally {
+      this.#starting.delete(threadId);
+    }
+  }
+
+  async shellCommand(
+    params: ThreadShellCommandParams,
+    connection: JsonRpcConnection
+  ): Promise<void> {
+    const { threadId, command } = params;
+    const timeout = params.timeoutMs ?? 3_600_000;
+    if (!command.trim() || timeout < 0 || timeout > 2_147_483_647) {
+      throw new Error("Invalid shell command or timeout");
+    }
+    if (this.isWorking(threadId) || this.#starting.has(threadId)) {
+      throw new Error("Thread is busy");
+    }
+    this.#starting.add(threadId);
+    try {
+      const loaded = await this.resume(threadId);
+      if (!loaded) {
+        throw new Error("Unknown Pi thread");
+      }
+      this.rebindConnection(threadId, connection);
+      const active = this.#begin(loaded, threadId);
+      loaded.shell = true;
+      loaded.completion = this.#runPrompt(
+        loaded,
+        active,
+        connection,
+        async () => {
+          const item = createToolItem(
+            randomUUID(),
+            "bash",
+            { command },
+            active.cwd
+          );
+          if (item.type !== "commandExecution") {
+            throw new Error("Invalid shell request");
+          }
+          item.source = "userShell";
+          active.toolItems.set(item.id, item);
+          notifyItemStarted(active, item);
+          if (!timeout) {
+            active.interrupted = true;
+            return;
+          }
+          const timer = setTimeout(() => loaded.session.abortBash(), timeout);
+          try {
+            const result = await loaded.session.executeBash(
+              command,
+              (delta) => {
+                const visible = commandOutput(toolResult.parse(delta));
+                item.aggregatedOutput = (item.aggregatedOutput ?? "") + visible;
+                active.connection.notify("item/commandExecution/outputDelta", {
+                  delta: visible,
+                  itemId: item.id,
+                  threadId,
+                  turnId: active.turn.id,
+                });
+              }
+            );
+            item.aggregatedOutput = commandOutput(
+              toolResult.parse(result.output)
+            );
+            item.exitCode = result.exitCode ?? null;
+            item.status =
+              result.cancelled || result.exitCode !== 0
+                ? "failed"
+                : "completed";
+            active.interrupted ||= result.cancelled;
+            item.durationMs = Date.now() - active.startedAtMs;
+            active.toolItems.delete(item.id);
+            notifyItemCompleted(active, item);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      );
+    } finally {
+      this.#starting.delete(threadId);
+    }
+  }
+
+  async #readManager(threadId: string) {
+    const loaded = this.#loaded.get(threadId);
+    if (loaded) {
+      return loaded.session.sessionManager;
+    }
+    const read = await this.#sessionRepository.read(threadId);
+    return read?.manager;
+  }
+  async activeSettings(threadId: string) {
+    const manager = await this.#readManager(threadId);
+    return this.executionSettings(threadId, manager);
+  }
+
+  async currentGoal(threadId: string) {
+    const manager = await this.#readManager(threadId);
+    return readGoal(threadId, manager?.getBranch() ?? []);
+  }
+
+  async changeGoal(
+    params: ThreadGoalSetParams,
+    clear: boolean,
+    connection: JsonRpcConnection
+  ) {
+    const { threadId } = params;
+    if (params.origin !== "user") {
+      throw new Error("Goal changes require explicit user origin");
+    }
+    if (this.#starting.has(threadId)) {
+      throw new Error("Thread is busy");
+    }
+    this.#starting.add(threadId);
+    try {
+      const loaded = await this.resume(threadId);
+      if (!loaded) {
+        throw new Error("Unknown Pi thread");
+      }
+      const { session } = loaded;
+      const runner = session.extensionRunner;
+      const command = runner?.getCommand("goal");
+      if (!command || !session.getToolDefinition("create_goal")) {
+        throw new Error("This Pi session does not expose pi-goal");
+      }
+      const current = readGoal(threadId, session.sessionManager.getBranch());
+      if (clear && !current) {
+        return null;
+      }
+      const args = clear ? "clear" : goalCommand(params, current);
+      if (!args) {
+        return current;
+      }
+      if (loaded.active && args !== "pause" && args !== "clear") {
+        throw new Error("Pause or clear the current goal first");
+      }
+      if (!loaded.extensionsBound) {
+        await session.bindExtensions({ mode: "rpc" });
+        loaded.extensionsBound = true;
+      }
+      this.rebindConnection(threadId, connection);
+      const execute = async () => {
+        await command.handler(args, runner.createCommandContext());
+        const goal = readGoal(threadId, session.sessionManager.getBranch());
+        if (clear ? goal : !goal) {
+          throw new Error("Pi did not apply the goal change");
+        }
+        if (goal) {
+          this.#notifier(threadId).notify("thread/goal/updated", {
+            goal,
+            threadId,
+            turnId: loaded.active?.turn.id ?? null,
+          });
+        } else {
+          this.#notifier(threadId).notify("thread/goal/cleared", { threadId });
+        }
+        return goal;
+      };
+      if (loaded.active || args === "pause" || clear) {
+        return await execute();
+      }
+      const active = this.#begin(loaded, threadId);
+      const result = Promise.withResolvers<ReturnType<typeof readGoal>>();
+      loaded.completion = this.#runPrompt(
+        loaded,
+        active,
+        connection,
+        async () => {
+          try {
+            result.resolve(await execute());
+          } catch (error) {
+            result.reject(error);
+            throw error;
+          }
+          await session.waitForIdle();
+        }
+      );
+      return await Promise.race([
+        result.promise,
+        (async () => {
+          await loaded.completion;
+          throw new Error("Pi did not activate the goal");
+        })(),
+      ]);
+    } finally {
+      await this.#releaseIdleGoalSession(threadId);
+      this.#starting.delete(threadId);
+    }
+  }
+  async #releaseIdleGoalSession(threadId: string) {
+    const loaded = this.#loaded.get(threadId);
+    if (
+      loaded?.release &&
+      !loaded.active &&
+      !loaded.completion &&
+      !loaded.ephemeral &&
+      loaded.session.sessionFile &&
+      existsSync(loaded.session.sessionFile)
+    ) {
+      loaded.session.dispose();
+      await PiLiveSessionManager.#releaseLease(loaded);
+      this.#loaded.delete(threadId);
+    }
   }
 
   rebindConnection(threadId: string, connection: JsonRpcConnection): void {
@@ -817,7 +1166,14 @@ export class PiLiveSessionManager {
 
   withRuntimeStatus(thread: Thread): Thread {
     if (this.isWorking(thread.id)) {
-      return { ...thread, status: { activeFlags: [], type: "active" } };
+      const status = this.#runtimeStatuses.get(thread.id);
+      return {
+        ...thread,
+        status:
+          status?.type === "active"
+            ? status
+            : { activeFlags: [], type: "active" },
+      };
     }
     return this.#owners.has(thread.id) || this.#loaded.has(thread.id)
       ? { ...thread, status: { type: "idle" } }
@@ -828,7 +1184,7 @@ export class PiLiveSessionManager {
     const loaded = this.#loaded.get(input.id);
     const runtimeThread = this.withRuntimeStatus(input);
     const thread =
-      loaded && runtimeThread.ephemeral && runtimeThread.turns.length === 0
+      loaded && runtimeThread.ephemeral
         ? {
             ...runtimeThread,
             turns: [
@@ -860,7 +1216,7 @@ export class PiLiveSessionManager {
     }
     return {
       ...thread,
-      status: { activeFlags: [], type: "active" },
+      status: runtimeThread.status,
       // Persisted history can contain a partial turn with different projected IDs.
       turns: [
         ...thread.turns.slice(0, active.historyTurnCount),
@@ -884,7 +1240,12 @@ export class PiLiveSessionManager {
       throw new Error(`Active turn not found: ${turnId}`);
     }
     loaded.active.interrupted = true;
-    await loaded.session.abort();
+    loaded.dialogs?.abort();
+    if (loaded.shell) {
+      loaded.session.abortBash();
+    } else {
+      await loaded.session.abort();
+    }
   }
 
   loadedList(params: ThreadLoadedListParams): ThreadLoadedListResponse {
@@ -984,7 +1345,7 @@ export class PiLiveSessionManager {
     try {
       await loaded.session.compact();
     } finally {
-      if (loaded.release) {
+      if (loaded.release && !loaded.ephemeral) {
         loaded.session.dispose();
         await PiLiveSessionManager.#releaseLease(loaded);
         this.#loaded.delete(threadId);
@@ -1020,11 +1381,13 @@ export class PiLiveSessionManager {
       id: randomUUID(),
       type: "userMessage",
     };
+    assertSupportedPiInput(params.input);
+    const attachments = await images(params.input);
+    if (loaded.active !== active) {
+      throw new Error("Active Pi turn changed");
+    }
+    await loaded.session.steer(textPrompt(params.input), attachments);
     notifyItemStarted(active, userItem);
-    await loaded.session.steer(
-      textPrompt(params.input),
-      await images(params.input)
-    );
     notifyItemCompleted(active, userItem);
     return { turnId: active.turn.id };
   }
@@ -1037,9 +1400,7 @@ export class PiLiveSessionManager {
       return undefined;
     }
     const loaded = this.#loaded.get(threadId);
-    const manager =
-      loaded?.session.sessionManager ??
-      (await this.#sessionRepository.load(threadId));
+    const manager = await this.#readManager(threadId);
     return manager
       ? findAcceptedTurn({
           clientId,
@@ -1056,13 +1417,28 @@ export class PiLiveSessionManager {
   async #runPrompt(
     loaded: LoadedSession,
     active: ActiveTurn,
-    input: readonly UserInput[]
+    connection: JsonRpcConnection,
+    execute: () => Promise<void>
   ): Promise<void> {
+    const dialogs = new AbortController();
+    loaded.dialogs = dialogs;
+    let unbind: (() => void) | undefined;
     try {
-      await loaded.session.prompt(textPrompt(input), {
-        images: await images(input),
-        source: "rpc",
-      });
+      if (
+        !loaded.shell &&
+        !loaded.extensionsBound &&
+        loaded.session.extensionRunner?.getCommand("goal")
+      ) {
+        await loaded.session.bindExtensions({ mode: "rpc" });
+        loaded.extensionsBound = true;
+      }
+      unbind = bindRemoteDialogs(
+        loaded.session,
+        active,
+        connection,
+        dialogs.signal
+      );
+      await execute();
       if (active.failure) {
         throw active.failure;
       }
@@ -1080,7 +1456,12 @@ export class PiLiveSessionManager {
         };
       }
     } finally {
+      dialogs.abort();
+      unbind?.();
+      loaded.dialogs = undefined;
+      loaded.shell = false;
       active.unsubscribe?.();
+      closePendingTools(active);
       persistTurnReceipt({
         append: (type, data) => {
           loaded.session.sessionManager.appendCustomEntry(type, data);
@@ -1093,9 +1474,9 @@ export class PiLiveSessionManager {
       active.turn.completedAt = Math.floor(Date.now() / 1000);
       active.turn.durationMs = Date.now() - active.startedAtMs;
       loaded.active = undefined;
-      if (loaded.release) {
+      if (loaded.release && !loaded.ephemeral) {
         loaded.session.dispose();
-        await loaded.release();
+        await PiLiveSessionManager.#releaseLease(loaded);
         this.#loaded.delete(active.threadId);
         loaded.release = undefined;
       }

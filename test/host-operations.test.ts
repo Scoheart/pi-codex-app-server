@@ -1,14 +1,166 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { describe, expect, test, vi } from "vitest";
 
 import { appServerLogger } from "../src/logging/app-server-logger.js";
+import { images } from "../src/pi/live-session-manager.js";
 import { JsonRpcConnection } from "../src/protocol/json-rpc-connection.js";
 import { parseCodexWireMessage } from "../src/protocol/validation.js";
 import { registerHostOperations } from "../src/server/host-operations.js";
 import { AsyncMessageQueue } from "../src/transports/async-message-queue.js";
+
+const exchange = async (
+  home: string,
+  requests: { method: string; params: object }[]
+) => {
+  const messages: ReturnType<typeof parseCodexWireMessage>[] = [];
+  const connection = new JsonRpcConnection({
+    clientId: "attachment-test",
+    logger: appServerLogger,
+    transport: {
+      close: () => {},
+      async *read() {
+        yield '{"id":0,"method":"initialize","params":{"clientInfo":{"name":"mobile","version":"1"}}}';
+        yield '{"method":"initialized"}';
+        for (const [index, request] of requests.entries()) {
+          yield JSON.stringify({ id: index + 1, ...request });
+        }
+      },
+      send(message) {
+        messages.push(parseCodexWireMessage(message));
+        return Promise.resolve();
+      },
+    },
+  });
+  connection.registerCompatibilityFallbacks();
+  connection.registerRequest("initialize", () => ({
+    codexHome: home,
+    platformFamily: "unix",
+    platformOs: "macos",
+    userAgent: "test",
+  }));
+  registerHostOperations(connection, [home]);
+  await connection.run();
+  return messages.slice(1);
+};
+
+describe("Remote attachments", () => {
+  test("writes a binary photo, handles retry, and delivers the same image to Pi", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "pi-photo-"));
+    const directory = path.join(
+      home,
+      "codex-remote-attachments",
+      "thread",
+      "upload"
+    );
+    const file = path.join(directory, "Photo 1.jpg");
+    const dataBase64 = Buffer.from([
+      255, 216, 255, 224, 0, 251, 255, 217,
+    ]).toString("base64");
+    const upload = {
+      method: "fs/writeFile",
+      params: { dataBase64, path: file },
+    };
+    try {
+      await expect(
+        exchange(home, [
+          { method: "fs/createDirectory", params: { path: directory } },
+          upload,
+          upload,
+          { method: "fs/readFile", params: { path: file } },
+        ])
+      ).resolves.toStrictEqual([
+        { id: 1, result: {} },
+        { id: 2, result: {} },
+        { id: 3, result: {} },
+        { id: 4, result: { dataBase64 } },
+      ]);
+      await expect(
+        images([{ path: file, type: "localImage" }])
+      ).resolves.toStrictEqual([
+        { data: dataBase64, mimeType: "image/jpeg", type: "image" },
+      ]);
+      await expect(readdir(directory)).resolves.toStrictEqual(["Photo 1.jpg"]);
+      const info = await stat(file);
+      expect(
+        process.platform === "win32" || info.mode % 0o100 === 0
+      ).toBeTruthy();
+    } finally {
+      await rm(home, { force: true, recursive: true });
+    }
+  });
+
+  test("rejects corrupt bytes and relative paths without damaging the previous upload", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "pi-invalid-"));
+    const directory = path.join(home, "codex-remote-attachments", "thread");
+    const file = path.join(directory, "photo.jpg");
+    try {
+      await mkdir(directory, { recursive: true });
+      await writeFile(file, "original");
+      const replies = await exchange(home, [
+        { method: "fs/writeFile", params: { dataBase64: "YQ==!", path: file } },
+        {
+          method: "fs/writeFile",
+          params: { dataBase64: "YQ==", path: "relative/photo.jpg" },
+        },
+        {
+          method: "fs/writeFile",
+          params: { dataBase64: "YQ==", path: path.join(home, "outside.jpg") },
+        },
+      ]);
+      expect(replies).toMatchObject([
+        { error: { message: expect.stringMatching(/base64/iu) }, id: 1 },
+        { error: { message: expect.stringMatching(/absolute/iu) }, id: 2 },
+        {
+          error: { message: expect.stringMatching(/attachment directory/iu) },
+          id: 3,
+        },
+      ]);
+      await expect(readFile(file, "utf-8")).resolves.toBe("original");
+    } finally {
+      await rm(home, { force: true, recursive: true });
+    }
+  });
+
+  test("prevents upload directory symlinks from redirecting a write", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "pi-link-"));
+    const directory = path.join(home, "codex-remote-attachments", "thread");
+    try {
+      await mkdir(directory, { recursive: true });
+      await symlink(home, path.join(directory, "escape"), "junction");
+      const file = path.join(directory, "escape", "outside.jpg");
+      await expect(
+        exchange(home, [
+          {
+            method: "fs/writeFile",
+            params: { dataBase64: "YQ==", path: file },
+          },
+        ])
+      ).resolves.toMatchObject([
+        {
+          error: { message: expect.stringMatching(/attachment directory/iu) },
+          id: 1,
+        },
+      ]);
+      await expect(readdir(home)).resolves.toStrictEqual([
+        "codex-remote-attachments",
+      ]);
+    } finally {
+      await rm(home, { force: true, recursive: true });
+    }
+  });
+});
 
 describe("Host processes", () => {
   test("watches a missing file through creation and releases the connection-scoped watch", async () => {

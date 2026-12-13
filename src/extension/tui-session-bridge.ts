@@ -31,6 +31,7 @@ import {
   updateThreadSettings,
 } from "../pi/thread-settings.js";
 import type { ThreadSettingsTarget } from "../pi/thread-settings.js";
+import { usageSnapshot } from "../pi/turn-progress.js";
 import { persistTurnReceipt } from "../pi/turn-receipt.js";
 import {
   parseServerNotification,
@@ -215,6 +216,7 @@ export class TuiSessionBridge {
             )
           ),
       },
+      cwd: context.cwd,
       historyEntryId: context.sessionManager.getBranch().at(-1)?.id ?? null,
       historyTurnCount: projectPiConversation(
         context.sessionManager.getBranch(),
@@ -224,6 +226,10 @@ export class TuiSessionBridge {
       reasoningItems: new Map(),
       startedAtMs: Date.now(),
       threadId: context.sessionManager.getSessionId(),
+      tokenUsage: usageSnapshot(
+        context.sessionManager.getBranch(),
+        context.model?.contextWindow
+      ),
       toolItems: new Map(),
       turn: emptyTurn(rootTurnId),
     };
@@ -278,10 +284,6 @@ export class TuiSessionBridge {
       return;
     }
     handleEvent(active, event);
-    if (event.type === "message_end" && event.message.role === "assistant") {
-      active.agentItems.clear();
-      active.reasoningItems.clear();
-    }
     if (event.type === "agent_settled") {
       if (this.#context) {
         persistTurnReceipt({

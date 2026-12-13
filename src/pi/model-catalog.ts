@@ -1,11 +1,16 @@
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import {
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+} from "@earendil-works/pi-ai";
 import type { Model as PiModel } from "@earendil-works/pi-ai";
 import { z } from "zod";
 
+import type { ConfigBatchWriteParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ConfigBatchWriteParams.js";
 import type { Model as CodexModel } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Model.js";
 import type { ModelListParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ModelListParams.js";
 import type { ModelListResponse } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ModelListResponse.js";
 import type { ReasoningEffortOption } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ReasoningEffortOption.js";
+import { RemoteModelPreferences } from "../config/remote-model.js";
 import type { PiModelRuntime } from "./pi-model-runtime.js";
 import { OPENAI_CODEX_PROVIDER } from "./pi-model-runtime.js";
 
@@ -103,14 +108,66 @@ const toCodexModel = (
 
 export class PiModelCatalog {
   readonly #modelRuntime: PiModelRuntime;
+  readonly #preferences?: RemoteModelPreferences;
 
-  constructor(modelRuntime: PiModelRuntime) {
+  constructor(modelRuntime: PiModelRuntime, home?: string) {
     this.#modelRuntime = modelRuntime;
+    if (home) {
+      this.#preferences = new RemoteModelPreferences(home);
+    }
+  }
+
+  async writePreferences(params: ConfigBatchWriteParams, signal: AbortSignal) {
+    if (!this.#preferences) {
+      throw new Error("Remote model preferences unavailable");
+    }
+    await this.#modelRuntime.refreshModels(signal);
+    const available = this.#modelRuntime.modelRegistry
+      .getAvailable()
+      .filter(isChatModel);
+    return this.#preferences.write(params, (next, provider) => {
+      const selected = next.model
+        ? this.resolve(next.model)
+        : this.#piDefault(available);
+      if (
+        !selected ||
+        !available.some((model) => modelKey(model) === modelKey(selected))
+      ) {
+        throw new Error("Unknown Pi model or unavailable provider");
+      }
+      if (provider && provider !== selected.provider) {
+        throw new Error("Selected Pi model and provider do not match");
+      }
+      return {
+        effort: next.effort ? clampThinkingLevel(selected, next.effort) : null,
+        model: next.model ? modelKey(selected) : null,
+      };
+    });
+  }
+
+  preferredEffort(model: PiModel<string> | undefined) {
+    const current = this.#preferences?.current;
+    if (
+      !model ||
+      !current?.effort ||
+      (current.model && current.model !== modelKey(model))
+    ) {
+      return;
+    }
+    return clampThinkingLevel(model, current.effort);
   }
 
   #defaultModel(
     models: readonly PiModel<string>[]
   ): PiModel<string> | undefined {
+    const key = this.#preferences?.current.model;
+    return (
+      (key && models.find((model) => modelKey(model) === key)) ||
+      this.#piDefault(models)
+    );
+  }
+
+  #piDefault(models: readonly PiModel<string>[]): PiModel<string> | undefined {
     const provider = this.#modelRuntime.settings.getDefaultProvider();
     const id = this.#modelRuntime.settings.getDefaultModel();
     return (

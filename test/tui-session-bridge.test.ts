@@ -53,7 +53,8 @@ const response = (): AssistantMessage => ({
 });
 const fixture = async (
   persistent = false,
-  laterInput?: () => Promise<void>
+  laterInput?: () => Promise<void>,
+  tools: string[] = []
 ) => {
   const home = await mkdtemp(path.join(tmpdir(), "pi-owner-test-"));
   cleanup.push(() => rm(home, { force: true, recursive: true }));
@@ -88,6 +89,9 @@ const fixture = async (
         pi.on("message_start", (event) => bridge?.event(event));
         pi.on("message_update", (event) => bridge?.event(event));
         pi.on("message_end", (event) => bridge?.event(event));
+        pi.on("tool_execution_start", (event) => bridge?.event(event));
+        pi.on("tool_execution_update", (event) => bridge?.event(event));
+        pi.on("tool_execution_end", (event) => bridge?.event(event));
         pi.on("agent_settled", (event) => bridge?.event(event));
       },
     ],
@@ -107,7 +111,7 @@ const fixture = async (
       ? SessionManager.create(home, path.join(home, "sessions"))
       : SessionManager.inMemory(home),
     settingsManager: settings,
-    tools: [],
+    tools,
   });
   cleanup.push(async () => {
     await bridge?.stop();
@@ -420,6 +424,102 @@ describe("TUI session bridge", () => {
     ).rejects.toThrow("Active Pi turn changed");
   });
 
+  it("projects Pi tools identically over the owner socket and reopened JSONL", async () => {
+    const f = await fixture(true, undefined, ["read", "write", "edit", "bash"]);
+    await writeFile(path.join(f.home, "notes.txt"), "before\n");
+    await writeFile(path.join(f.home, "source.txt"), "sample\n");
+    const native = f.session.prompt("inspect the synthetic workspace");
+    await vi.waitFor(() => expect(f.streams).toHaveLength(1));
+    const message: AssistantMessage = {
+      ...response(),
+      content: [
+        {
+          arguments: { path: "source.txt" },
+          id: "read",
+          name: "read",
+          type: "toolCall",
+        },
+        {
+          arguments: { command: "exit 7" },
+          id: "shell",
+          name: "bash",
+          type: "toolCall",
+        },
+        {
+          arguments: {
+            edits: [{ newText: "after", oldText: "before" }],
+            path: "notes.txt",
+          },
+          id: "edit",
+          name: "edit",
+          type: "toolCall",
+        },
+        {
+          arguments: { content: "report", path: "result.md" },
+          id: "write",
+          name: "write",
+          type: "toolCall",
+        },
+      ],
+      stopReason: "toolUse",
+    };
+    f.streams[0]?.push({ partial: message, type: "start" });
+    f.streams[0]?.push({ message, reason: "toolUse", type: "done" });
+    await vi.waitFor(() => expect(f.streams).toHaveLength(2));
+    const [, stream] = f.streams;
+    if (!stream) {
+      throw new Error("Missing follow-up stream");
+    }
+    complete(stream, streamText(stream, "finished"));
+    await native;
+    await vi.waitFor(() =>
+      expect(f.clients[0]?.snapshot.turn?.status).toBe("completed")
+    );
+    const file = f.session.sessionManager.getSessionFile();
+    if (!file) {
+      throw new Error("Missing synthetic JSONL");
+    }
+    const tools = f.clients[0]?.snapshot.turn?.items.slice(1, -1);
+    expect(tools).toMatchObject([
+      {
+        aggregatedOutput: "sample\n",
+        commandActions: [{ name: "source.txt", type: "read" }],
+        cwd: f.home,
+        id: "read",
+        status: "completed",
+        type: "commandExecution",
+      },
+      {
+        command: "exit 7",
+        durationMs: expect.any(Number),
+        exitCode: 7,
+        id: "shell",
+        source: "agent",
+        status: "failed",
+        type: "commandExecution",
+      },
+      {
+        changes: [
+          { diff: expect.stringContaining("+after"), path: "notes.txt" },
+        ],
+        id: "edit",
+        status: "completed",
+        type: "fileChange",
+      },
+      {
+        changes: [{ diff: "", path: "result.md" }],
+        id: "write",
+        status: "completed",
+        type: "fileChange",
+      },
+    ]);
+    const history = projectPiConversation(
+      SessionManager.open(file).getBranch(),
+      f.home
+    );
+    expect(history.at(-1)?.items.slice(1, -1)).toStrictEqual(tools);
+  });
+
   it("reconnects with stable partial item IDs while the native owner continues", async () => {
     const f = await fixture();
     const native = f.session.prompt("keep running");
@@ -435,6 +535,24 @@ describe("TUI session bridge", () => {
           (item) => item.type === "agentMessage" && item.text === "partial"
         )
       ).toBeTruthy()
+    );
+    const call = {
+      args: { command: "check" },
+      toolCallId: "command",
+      toolName: "bash",
+    };
+    f.bridge?.event({ ...call, type: "tool_execution_start" });
+    f.bridge?.event({
+      ...call,
+      partialResult: { content: [{ text: "working", type: "text" }] },
+      type: "tool_execution_update",
+    });
+    await vi.waitFor(() =>
+      expect(f.clients[0]?.snapshot.turn?.items.at(-1)).toMatchObject({
+        aggregatedOutput: "working",
+        id: "command",
+        status: "inProgress",
+      })
     );
     const snapshot = structuredClone(f.clients[0]?.snapshot);
     f.clients[0]?.close();
@@ -453,6 +571,13 @@ describe("TUI session bridge", () => {
     });
     expect(reconnected.snapshot).toStrictEqual(snapshot);
     expect(f.context?.isIdle()).toBeFalsy();
+    f.bridge?.event({
+      isError: false,
+      result: "done",
+      toolCallId: "command",
+      toolName: "bash",
+      type: "tool_execution_end",
+    });
     complete(stream, partial);
     await native;
     await vi.waitFor(() =>
@@ -547,6 +672,7 @@ describe("TUI session bridge", () => {
       params: {
         effort: "high",
         model: "openai/o3",
+        summary: "none",
         threadId: f.session.sessionId,
       },
     });
@@ -617,6 +743,7 @@ describe("TUI session bridge", () => {
       params: {
         effort: "off",
         model: "openai/gpt-4o",
+        summary: "concise",
         threadId: f.session.sessionId,
       },
     });

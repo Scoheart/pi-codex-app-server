@@ -92,6 +92,10 @@ export class RemoteControlRelay {
   readonly #nextSequence = new Map<string, number>();
   readonly #outboundBuffer = new Map<string, BufferedServerEnvelope[]>();
   readonly #server: AppServer;
+  readonly #onStatus?: (
+    status: "connecting" | "connected" | "errored" | "disabled",
+    environmentId?: string
+  ) => void;
   readonly #stopController = new AbortController();
   readonly #tasks = new Set<Promise<void>>();
   #outboundWrite: Promise<void> = Promise.resolve();
@@ -104,14 +108,20 @@ export class RemoteControlRelay {
     readonly config: AppServerConfig;
     readonly logger: Logger;
     readonly server: AppServer;
+    readonly onStatus?: (
+      status: "connecting" | "connected" | "errored" | "disabled",
+      environmentId?: string
+    ) => void;
   }) {
     this.#config = options.config;
     this.#logger = options.logger;
     this.#server = options.server;
+    this.#onStatus = options.onStatus;
   }
 
   close(): void {
     this.#stopped = true;
+    this.#onStatus?.("disabled");
     this.#stopController.abort();
     this.#relayTransport?.close();
     for (const client of this.#clients.values()) {
@@ -141,6 +151,7 @@ export class RemoteControlRelay {
       return;
     }
 
+    this.#onStatus?.("connecting");
     let cleanClose = false;
     try {
       await this.#runConnection();
@@ -150,6 +161,9 @@ export class RemoteControlRelay {
         error instanceof Error
           ? error
           : new Error("Remote Control relay failed");
+      if (!this.#stopped) {
+        this.#onStatus?.("errored");
+      }
       this.#logger.warn(failure, { reconnectDelay });
     }
 
@@ -200,12 +214,18 @@ export class RemoteControlRelay {
       );
       this.#outboundReady = true;
       await replay;
+      if (!this.#stopped) {
+        this.#onStatus?.("connected", enrollment.environmentId);
+      }
       for await (const wireMessage of relayTransport.read()) {
         await this.#receive(wireMessage);
       }
     } finally {
       relayTransport.close();
       if (this.#relayTransport === relayTransport) {
+        if (!this.#stopped) {
+          this.#onStatus?.("connecting");
+        }
         this.#outboundReady = false;
         this.#relayTransport = undefined;
       }

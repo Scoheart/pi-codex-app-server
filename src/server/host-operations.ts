@@ -1,22 +1,30 @@
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import {
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   stat,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
+import type { ProcessSpawnParams } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ProcessSpawnParams.js";
 import { appServerLogger } from "../logging/app-server-logger.js";
 import type { JsonRpcConnection } from "../protocol/json-rpc-connection.js";
 import { registerCommandExec } from "./command-exec.js";
+import { startCommandProcess } from "./command-process.js";
+import type { CommandProcess } from "./command-process.js";
+import { registerFileSearch } from "./file-search.js";
 
 interface ProcessOutput {
   buffers: Buffer[];
@@ -36,8 +44,119 @@ const absolutePath = (value: string): string => {
   return path.resolve(value);
 };
 
-export const registerHostOperations = (connection: JsonRpcConnection): void => {
+// Remote uses /tmp even when macOS gives the daemon a per-user TMPDIR.
+const temporaryRoots =
+  process.platform === "win32" ? [tmpdir()] : [tmpdir(), "/tmp"];
+
+const writeAttachment = async (
+  file: string,
+  data: string,
+  roots: readonly string[],
+  signal: AbortSignal
+) => {
+  const directory = await realpath(path.dirname(file));
+  const allowed = await Promise.all(
+    roots.map(
+      async (root) =>
+        path.join(await realpath(root), "codex-remote-attachments") + path.sep
+    )
+  );
+  if (!allowed.some((root) => directory.startsWith(root))) {
+    throw new Error("Expected a Remote attachment directory");
+  }
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.toString("base64") !== data) {
+    throw new Error("Invalid base64 file content");
+  }
+  // Publish complete uploads only. A retry replaces the entry without following a file symlink.
+  const temporary = path.join(directory, `.pi-${randomUUID()}.tmp`);
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(bytes, { signal });
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, path.join(directory, path.basename(file)));
+  } finally {
+    await rm(temporary, { force: true });
+  }
+};
+
+const startTerminal = (
+  connection: JsonRpcConnection,
+  terminals: Map<string, CommandProcess>,
+  params: ProcessSpawnParams,
+  context: { signal: AbortSignal }
+) => {
+  const { processHandle } = params;
+  const cap =
+    params.outputBytesCap === null
+      ? Number.POSITIVE_INFINITY
+      : (params.outputBytesCap ?? 1024 * 1024);
+  let sent = 0;
+  let capped = false;
+  const child = startCommandProcess(
+    {
+      ...params,
+      cwd: absolutePath(params.cwd),
+      streamStdin: true,
+      streamStdoutStderr: true,
+    },
+    (stream, data) => {
+      if (capped || context.signal.aborted) {
+        return;
+      }
+      const bytes = data.subarray(0, Math.max(0, cap - sent));
+      capped = data.length > bytes.length;
+      sent += bytes.length;
+      connection.notify("process/outputDelta", {
+        capReached: capped,
+        deltaBase64: bytes.toString("base64"),
+        processHandle,
+        stream,
+      });
+    }
+  );
+  terminals.set(processHandle, child);
+  const abort = () => child.kill();
+  context.signal.addEventListener("abort", abort, { once: true });
+  const timer =
+    params.timeoutMs === null
+      ? undefined
+      : setTimeout(abort, params.timeoutMs ?? 30_000);
+  timer?.unref();
+  const finish = async () => {
+    let exitCode = -1;
+    try {
+      exitCode = await child.completion;
+    } catch {
+      child.kill();
+    } finally {
+      clearTimeout(timer);
+      context.signal.removeEventListener("abort", abort);
+      terminals.delete(processHandle);
+    }
+    if (!context.signal.aborted) {
+      connection.notify("process/exited", {
+        exitCode,
+        processHandle,
+        stderr: "",
+        stderrCapReached: false,
+        stdout: "",
+        stdoutCapReached: capped,
+      });
+    }
+  };
+  void finish();
+};
+export const registerHostOperations = (
+  connection: JsonRpcConnection,
+  roots: readonly string[] = temporaryRoots
+): void => {
   registerCommandExec(connection);
+  registerFileSearch(connection);
+  const terminals = new Map<string, CommandProcess>();
   const processes = new Map<string, ChildProcessWithoutNullStreams>();
   const watches = new Map<string, FSWatcher>();
   let watchingConnection = false;
@@ -131,6 +250,34 @@ export const registerHostOperations = (connection: JsonRpcConnection): void => {
     const bytes = await readFile(absolutePath(params.path));
     return { dataBase64: bytes.toString("base64") };
   });
+  connection.registerRequest("fs/writeFile", async (params, context) => {
+    await writeAttachment(
+      absolutePath(params.path),
+      params.dataBase64,
+      roots,
+      context.signal
+    );
+    return {};
+  });
+  connection.registerRequest("fs/copy", async (params, context) => {
+    // Match fs/writeFile's upload boundary, including on retries.
+    const source = absolutePath(params.sourcePath);
+    const destination = absolutePath(params.destinationPath);
+    const info = await lstat(source);
+    if (!info.isFile() || info.size > 64 * 1024 * 1024) {
+      throw new Error(
+        "Only regular attachment files up to 64 MiB can be copied"
+      );
+    }
+    const data = await readFile(source, { signal: context.signal });
+    await writeAttachment(
+      destination,
+      data.toString("base64"),
+      roots,
+      context.signal
+    );
+    return {};
+  });
   connection.registerRequest("fs/readDirectory", async (params) => {
     const directory = await readdir(absolutePath(params.path), {
       withFileTypes: true,
@@ -138,9 +285,22 @@ export const registerHostOperations = (connection: JsonRpcConnection): void => {
     return {
       entries: await Promise.all(
         directory.map(async (entry) => {
-          const target = entry.isSymbolicLink()
-            ? await stat(path.join(params.path, entry.name))
-            : entry;
+          let target: Pick<typeof entry, "isDirectory" | "isFile"> = entry;
+          if (entry.isSymbolicLink()) {
+            try {
+              target = await stat(path.join(params.path, entry.name));
+            } catch (error) {
+              if (
+                !(
+                  error instanceof Error &&
+                  "code" in error &&
+                  error.code === "ENOENT"
+                )
+              ) {
+                throw error;
+              }
+            }
+          }
           return {
             fileName: entry.name,
             isDirectory: target.isDirectory(),
@@ -162,11 +322,20 @@ export const registerHostOperations = (connection: JsonRpcConnection): void => {
     return {};
   });
   connection.registerRequest("process/spawn", async (params, context) => {
-    if (params.tty || params.size) {
-      throw new Error("PTY processes are not supported by the Pi host");
+    if (params.size && !params.tty) {
+      throw new Error("Terminal size requires tty mode");
     }
-    if (!params.command.length || processes.has(params.processHandle)) {
+    if (
+      !params.command.length ||
+      processes.has(params.processHandle) ||
+      terminals.has(params.processHandle)
+    ) {
       throw new Error("Expected a command and an unused process handle");
+    }
+    context.signal.throwIfAborted();
+    if (params.tty) {
+      startTerminal(connection, terminals, params, context);
+      return {};
     }
     const env = { ...process.env };
     for (const [key, value] of Object.entries(params.env ?? {})) {
@@ -182,9 +351,7 @@ export const registerHostOperations = (connection: JsonRpcConnection): void => {
       stdio: "pipe",
       windowsHide: true,
     });
-    child.on("error", (error) => {
-      appServerLogger.warn(error, { processHandle: params.processHandle });
-    });
+    child.stdin.on("error", () => child.stdin.destroy());
     let started = false;
     child.once("spawn", () => {
       started = true;
@@ -259,8 +426,18 @@ export const registerHostOperations = (connection: JsonRpcConnection): void => {
     }
     return {};
   });
+  connection.registerRequest("process/resizePty", ({ processHandle, size }) => {
+    const terminal = terminals.get(processHandle);
+    if (!terminal) {
+      throw new Error("Unknown terminal process handle");
+    }
+    terminal.resize(size);
+    return {};
+  });
   connection.registerRequest("process/kill", (params) => {
-    const child = processes.get(params.processHandle);
+    const child =
+      processes.get(params.processHandle) ??
+      terminals.get(params.processHandle);
     if (!child) {
       throw new Error("Unknown process handle");
     }
@@ -268,6 +445,16 @@ export const registerHostOperations = (connection: JsonRpcConnection): void => {
     return {};
   });
   connection.registerRequest("process/writeStdin", async (params) => {
+    const terminal = terminals.get(params.processHandle);
+    if (terminal) {
+      if (params.deltaBase64) {
+        await terminal.write(Buffer.from(params.deltaBase64, "base64"));
+      }
+      if (params.closeStdin) {
+        terminal.closeStdin();
+      }
+      return {};
+    }
     const child = processes.get(params.processHandle);
     if (!child || child.stdin.writableEnded) {
       throw new Error("Process stdin is closed");

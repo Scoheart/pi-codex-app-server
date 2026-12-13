@@ -136,7 +136,19 @@ export class MetadataDatabase {
   }
 
   deleteThread(threadId: string): void {
-    this.#database.delete(threads).where(eq(threads.threadId, threadId)).run();
+    this.#database.transaction((transaction) => {
+      transaction.delete(threads).where(eq(threads.threadId, threadId)).run();
+      for (const prefix of [
+        "pi-thread-attachments:",
+        "pi-thread-metadata:",
+        "pi-project-assigned:",
+      ]) {
+        transaction
+          .delete(remoteState)
+          .where(eq(remoteState.key, `${prefix}${threadId}`))
+          .run();
+      }
+    });
   }
 
   setThreadArchived(threadId: string, archived: boolean): boolean {

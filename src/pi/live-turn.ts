@@ -1,17 +1,31 @@
 import { randomUUID } from "node:crypto";
 
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { z } from "zod";
 
 import type { ThreadItem } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadItem.js";
+import type { ThreadTokenUsage } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/ThreadTokenUsage.js";
 import type { Turn } from "../../vendor/openai-codex-app-server-protocol/typescript/v2/Turn.js";
 import type { JsonRpcConnection } from "../protocol/json-rpc-connection.js";
+import {
+  commandOutput,
+  completeToolItem,
+  createToolItem,
+  interruptToolItem,
+  toolArguments,
+  toolResult,
+} from "./tool-item.js";
+import type { ToolItem } from "./tool-item.js";
+import {
+  messagePhase,
+  reportToolProgress,
+  reportUsage,
+} from "./turn-progress.js";
 
-const toolResultTextSchema = z.union([
-  z.string(),
-  z.json().transform((value) => JSON.stringify(value)),
-]);
 export interface ActiveTurn {
+  readonly cwd: string;
+  readonly tokenUsage: ThreadTokenUsage;
+  compaction?: Extract<ThreadItem, { type: "contextCompaction" }>;
   readonly historyEntryId: string | null;
   readonly historyTurnCount: number;
   interrupted: boolean;
@@ -27,10 +41,7 @@ export interface ActiveTurn {
   >;
   readonly startedAtMs: number;
   readonly threadId: string;
-  readonly toolItems: Map<
-    string,
-    Extract<ThreadItem, { type: "dynamicToolCall" }>
-  >;
+  readonly toolItems: Map<string, ToolItem>;
   readonly turn: Turn;
   unsubscribe?: () => void;
 }
@@ -108,7 +119,7 @@ const handleMessageUpdate = (
     const item = active.agentItems.get(update.contentIndex);
     if (item) {
       item.text = update.content;
-      notifyItemCompleted(active, item);
+      // Delay completion until message_end supplies the actual stop reason.
     }
   } else if (update.type === "thinking_start") {
     const item = {
@@ -135,7 +146,6 @@ const handleMessageUpdate = (
     const item = active.reasoningItems.get(update.contentIndex);
     if (item) {
       item.content[0] = update.content;
-      notifyItemCompleted(active, item);
     }
   }
 };
@@ -145,36 +155,104 @@ const handleToolEvent = (
   event: AgentSessionEvent
 ): void => {
   if (event.type === "tool_execution_start") {
-    const item: Extract<ThreadItem, { type: "dynamicToolCall" }> = {
-      arguments: z.json().parse(event.args),
-      contentItems: null,
-      durationMs: null,
-      id: event.toolCallId,
-      namespace: null,
-      status: "inProgress",
-      success: null,
-      tool: event.toolName,
-      type: "dynamicToolCall",
-    };
+    const item = createToolItem(
+      event.toolCallId,
+      event.toolName,
+      toolArguments.safeParse(event.args).data ?? null,
+      active.cwd
+    );
     active.toolItems.set(event.toolCallId, item);
     notifyItemStarted(active, item);
+  } else if (event.type === "tool_execution_update") {
+    const item = active.toolItems.get(event.toolCallId);
+    if (item?.type !== "commandExecution") {
+      return;
+    }
+    // Pi streams cumulative snapshots, not deltas. A truncated sliding
+    // window cannot be appended; item/completed carries the final text.
+    const previous = item.aggregatedOutput ?? "";
+    const output = commandOutput(toolResult.parse(event.partialResult));
+    if (output.length > previous.length && output.startsWith(previous)) {
+      item.aggregatedOutput = output;
+      active.connection.notify("item/commandExecution/outputDelta", {
+        delta: output.slice(previous.length),
+        itemId: item.id,
+        threadId: active.threadId,
+        turnId: active.turn.id,
+      });
+    }
   } else if (event.type === "tool_execution_end") {
     const item = active.toolItems.get(event.toolCallId);
     if (item) {
-      const parsedResult = toolResultTextSchema.safeParse(event.result);
-      item.status = event.isError ? "failed" : "completed";
-      item.success = !event.isError;
-      item.contentItems = [
-        {
-          text: parsedResult.success
-            ? parsedResult.data
-            : "[Unserializable tool result]",
-          type: "inputText",
-        },
-      ];
+      active.toolItems.delete(item.id);
+      completeToolItem(
+        item,
+        toolResult.parse(event.result),
+        event.isError,
+        event.durationMs,
+        event.toolName
+      );
+      reportToolProgress(active, item);
       notifyItemCompleted(active, item);
     }
   }
+};
+
+const finishMessage = (active: ActiveTurn, message?: AssistantMessage) => {
+  for (const [index, block] of message?.content.entries() ?? []) {
+    if (block.type === "text") {
+      let item = active.agentItems.get(index);
+      if (!item) {
+        item = {
+          delivery: null,
+          id: randomUUID(),
+          memoryCitation: null,
+          phase: null,
+          questions: null,
+          text: block.text,
+          type: "agentMessage",
+        };
+        active.agentItems.set(index, item);
+        notifyItemStarted(active, item);
+      }
+      item.text = block.text;
+    } else if (block.type === "thinking") {
+      let item = active.reasoningItems.get(index);
+      if (!item) {
+        item = {
+          content: [block.thinking],
+          id: randomUUID(),
+          summary: [],
+          type: "reasoning",
+        };
+        active.reasoningItems.set(index, item);
+        notifyItemStarted(active, item);
+      }
+      item.content = [block.thinking];
+    }
+  }
+  for (const item of active.reasoningItems.values()) {
+    notifyItemCompleted(active, item);
+  }
+  for (const item of active.agentItems.values()) {
+    item.phase = message ? messagePhase(message) : null;
+    notifyItemCompleted(active, item);
+  }
+  active.reasoningItems.clear();
+  active.agentItems.clear();
+};
+
+export const closePendingTools = (active: ActiveTurn): void => {
+  finishMessage(active);
+  if (active.compaction) {
+    notifyItemCompleted(active, active.compaction);
+    active.compaction = undefined;
+  }
+  for (const item of active.toolItems.values()) {
+    interruptToolItem(item);
+    notifyItemCompleted(active, item);
+  }
+  active.toolItems.clear();
 };
 
 export const handleEvent = (
@@ -182,6 +260,8 @@ export const handleEvent = (
   event: AgentSessionEvent
 ): void => {
   if (event.type === "message_end" && event.message.role === "assistant") {
+    finishMessage(active, event.message);
+    reportUsage(active, event.message);
     if (event.message.stopReason === "aborted") {
       active.interrupted = true;
     } else if (event.message.stopReason === "error") {
@@ -192,6 +272,24 @@ export const handleEvent = (
       active.failure = undefined;
     }
   }
+  if (event.type === "compaction_start" && !active.compaction) {
+    active.compaction = { id: randomUUID(), type: "contextCompaction" };
+    notifyItemStarted(active, active.compaction);
+  } else if (event.type === "compaction_end" && active.compaction) {
+    notifyItemCompleted(active, active.compaction);
+    active.compaction = undefined;
+    if (event.aborted || event.errorMessage) {
+      active.connection.notify("warning", {
+        message: "Pi context compaction did not finish",
+        threadId: active.threadId,
+      });
+    }
+  } else if (event.type === "auto_retry_start") {
+    active.connection.notify("warning", {
+      message: `Pi retry ${event.attempt}/${event.maxAttempts} in ${Math.ceil(event.delayMs / 1000)}s`,
+      threadId: active.threadId,
+    });
+  }
   if (event.type === "message_update") {
     handleMessageUpdate(active, event);
   } else {
@@ -200,6 +298,7 @@ export const handleEvent = (
 };
 
 export const finishTurn = (active: ActiveTurn): void => {
+  closePendingTools(active);
   active.turn.status = "completed";
   if (active.failure) {
     active.turn.status = "failed";
